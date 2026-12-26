@@ -6,24 +6,25 @@ Only the latest `main` branch of this repository is supported.
 
 ## What this app does
 
-Drive Semantic Search is a **client-side browser SPA** that:
+Drive Semantic Search is a **client-side browser SPA / PWA** that:
 
-- Obtains a Google OAuth access token (Drive scope) via Google Identity Services / Firebase Auth
-- Calls the Google Drive API directly from the browser
-- Stores offline-pinned file bytes and vault ciphertext in **IndexedDB**
-- Derives vault keys with **PBKDF2 (310k) + AES-GCM** in a Web Worker (main-thread fallback)
+- Obtains a Google OAuth access token (Drive scope) via Firebase Auth / Google Identity Services (GIS)
+- Calls the Google Drive API directly from the browser (Move-only — **no Drive Delete/Trash actions**)
+- Stores offline-pinned file bytes in **IndexedDB** (`DriveSemanticOfflineDB`) and metadata/vault ciphertext in **IndexedDB** (`DriveSemanticAppDB`)
+- Derives Privacy Vault keys with **Web Crypto API: PBKDF2 (SHA-256, 310,000 iterations) + AES-GCM 256-bit** with per-note random 16-byte salt and 12-byte IV
 
-## Known limitations (not considered secret)
+## Security controls & known limitations
 
 | Topic | Status |
 |-------|--------|
-| OAuth scope | Broad `https://www.googleapis.com/auth/drive` (read + mutate) |
-| Access token storage | `sessionStorage` (XSS can expose an active token) |
-| Vault threat model | Protects against casual device access when locked; **not** against XSS on this origin |
-| Search | Hybrid metadata + BM25 body ranking; neural embeddings are **opt-in via backend /embed** (not in SPA secrets) |
-| Embedding API key | **Server-side only** (Worker secret). Never `VITE_GEMINI_*` |
-| Duplicates | Size+name = candidates; SHA-256 only after offline pin / export |
-| Offline cache | Soft quota ~200 MB / 80 entries; browser quota may be lower |
+| OAuth scope | `https://www.googleapis.com/auth/drive` (required so existing Drive files can be moved across folders/Shared Drives) |
+| Access token storage | **In-memory only** (never persisted in `sessionStorage` or `localStorage`). Revoked via POST form body on sign-out |
+| Vault threat model | Protects against casual device access when locked (passphrase never stored); **not** against active XSS on this origin |
+| Search | Local Unicode/Devanagari-aware keyword & metadata ranking (`src/lib/searchEngine.ts`); no server-side secrets |
+| Duplicate checks | Uses native Google Drive `md5Checksum` (and local `sha256:` for pinned bytes); Move unlocks only after checksum match |
+| File previews | Text previews render inside a sandboxed `<iframe sandbox="">` |
+| Automated security | GitHub CodeQL Code Scanning, Secret Scanning, Dependabot alerts, and CI production `npm audit --omit=dev --audit-level=high` |
+| Offline cache | Real bytes stored in browser IndexedDB (`DriveSemanticOfflineDB`); Drive blobs are cleared on sign-out |
 
 ## Reporting a vulnerability
 
