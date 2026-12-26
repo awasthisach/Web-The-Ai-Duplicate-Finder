@@ -2,33 +2,59 @@ import { DriveFile } from '../types';
 
 export interface DuplicateGroup {
   hash: string;
+  confirmed: boolean;
   files: DriveFile[];
   fileCount: number;
   reclaimableSize: number;
 }
 
+function isGoogleWorkspaceNative(mimeType: string): boolean {
+  return mimeType.startsWith('application/vnd.google-apps.');
+}
+
+/**
+ * Groups duplicate files using real Drive md5Checksum (or sha256 when computed locally) first.
+ * Files without a real checksum are grouped ONLY as unconfirmed candidates (name + size).
+ * Google Docs/Sheets/Slides do not expose md5Checksum on Drive and are never marked confirmed.
+ */
 export function findDuplicates(files: DriveFile[]): DuplicateGroup[] {
-  // Group by contentHash first, then fallback to (name + size)
-  const map = new Map<string, DriveFile[]>();
+  const map = new Map<string, { confirmed: boolean; files: DriveFile[] }>();
 
   for (const file of files) {
-    let key = file.contentHash;
-    if (!key || key.startsWith('user-') || key.startsWith(file.id)) {
-      // Fallback key
+    let key = '';
+    let confirmed = false;
+
+    const md5 = file.md5Checksum?.trim();
+    if (md5) {
+      key = `md5:${md5.toLowerCase()}`;
+      confirmed = true;
+    } else if (file.contentHash?.startsWith('md5:') && file.contentHash.length > 4) {
+      key = `md5:${file.contentHash.slice(4).toLowerCase()}`;
+      confirmed = true;
+    } else if (file.contentHash?.startsWith('sha256:') && file.contentHash.length > 7) {
+      key = `sha256:${file.contentHash.slice(7).toLowerCase()}`;
+      confirmed = true;
+    } else if (isGoogleWorkspaceNative(file.mimeType || '')) {
+      // Google Workspace native files don't return md5Checksum — keep as candidate only by name
+      key = `workspace-candidate:${file.name.trim().toLowerCase()}:${file.mimeType}`;
+      confirmed = false;
+    } else {
       key = `name-size:${file.name.trim().toLowerCase()}:${file.size}`;
+      confirmed = false;
     }
-    const arr = map.get(key) || [];
-    arr.push(file);
-    map.set(key, arr);
+
+    const entry = map.get(key) || { confirmed, files: [] };
+    entry.files.push(file);
+    map.set(key, entry);
   }
 
   const groups: DuplicateGroup[] = [];
-  for (const [hash, fileList] of map.entries()) {
+  for (const [hash, { confirmed, files: fileList }] of map.entries()) {
     if (fileList.length > 1) {
-      // Reclaimable size = sum of all file sizes except the first (keeper)
       const reclaimableSize = fileList.slice(1).reduce((acc, f) => acc + (f.size || 0), 0);
       groups.push({
         hash,
+        confirmed,
         files: fileList,
         fileCount: fileList.length,
         reclaimableSize,
@@ -36,5 +62,13 @@ export function findDuplicates(files: DriveFile[]): DuplicateGroup[] {
     }
   }
 
-  return groups.sort((a, b) => b.reclaimableSize - a.reclaimableSize);
+  // Confirmed MD5/SHA256 groups first, then largest reclaimable size
+  return groups.sort((a, b) => {
+    if (a.confirmed !== b.confirmed) return a.confirmed ? -1 : 1;
+    return b.reclaimableSize - a.reclaimableSize;
+  });
+}
+
+export function countWorkspaceNativeFiles(files: DriveFile[]): number {
+  return files.filter(f => isGoogleWorkspaceNative(f.mimeType || '') && !f.md5Checksum).length;
 }

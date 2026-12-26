@@ -1,4 +1,4 @@
-import { DriveFile, FileCategory } from '../types';
+import { DriveFile, FileCategory, FolderItem } from '../types';
 import { fetchWithBackoff } from './rateLimit';
 
 export type DriveFileTypeFilter =
@@ -29,37 +29,8 @@ export function mapMimeTypeToCategory(mimeType: string, filename: string = ''): 
   const lower = mimeType.toLowerCase();
   const lowerName = filename.toLowerCase();
 
-  if (
-    lower.includes('pdf') ||
-    lowerName.endsWith('.pdf')
-  ) {
+  if (lower.includes('pdf') || lowerName.endsWith('.pdf')) {
     return 'pdf';
-  }
-
-  if (
-    lower.includes('json') ||
-    lower.includes('javascript') ||
-    lower.includes('typescript') ||
-    lower.includes('python') ||
-    lower.includes('html') ||
-    lower.includes('xml') ||
-    /\.(js|jsx|ts|tsx|py|html|css|json|yaml|yml|sh|rs|go|c|cpp|h)$/.test(lowerName)
-  ) {
-    return 'code';
-  }
-
-  if (
-    lower.includes('document') ||
-    lower.includes('word') ||
-    lower === 'text/plain' ||
-    lower === 'text/markdown' ||
-    lower === 'text/rtf' ||
-    lowerName.endsWith('.doc') ||
-    lowerName.endsWith('.docx') ||
-    lowerName.endsWith('.txt') ||
-    lowerName.endsWith('.md')
-  ) {
-    return 'document';
   }
 
   if (
@@ -82,6 +53,33 @@ export function mapMimeTypeToCategory(mimeType: string, filename: string = ''): 
     lowerName.endsWith('.ppt')
   ) {
     return 'presentation';
+  }
+
+  if (
+    lower.includes('document') ||
+    lower.includes('word') ||
+    lower === 'text/plain' ||
+    lower === 'text/markdown' ||
+    lower === 'text/rtf' ||
+    lowerName.endsWith('.doc') ||
+    lowerName.endsWith('.docx') ||
+    lowerName.endsWith('.txt') ||
+    lowerName.endsWith('.md')
+  ) {
+    return 'document';
+  }
+
+  if (
+    lower.includes('json') ||
+    lower.includes('javascript') ||
+    lower.includes('typescript') ||
+    lower.includes('python') ||
+    lower.includes('html') ||
+    lower === 'text/xml' ||
+    lower === 'application/xml' ||
+    /\.(js|jsx|ts|tsx|py|html|css|json|xml|yaml|yml|sh|rs|go|c|cpp|h)$/.test(lowerName)
+  ) {
+    return 'code';
   }
 
   if (
@@ -148,8 +146,22 @@ function buildQuery(fileType: DriveFileTypeFilter = 'all'): string {
   return parts.join(' and ');
 }
 
+function applyCorpusParams(params: URLSearchParams, corpus: DriveCorpus, driveId?: string): void {
+  if (corpus === 'allDrives') {
+    params.set('corpora', 'allDrives');
+    params.set('includeItemsFromAllDrives', 'true');
+  } else if (corpus === 'drive' && driveId) {
+    params.set('corpora', 'drive');
+    params.set('driveId', driveId);
+    params.set('includeItemsFromAllDrives', 'true');
+  } else {
+    params.set('corpora', 'user');
+    params.set('includeItemsFromAllDrives', 'true');
+  }
+}
+
 /**
- * Service to fetch file metadata from the user's Google Drive.
+ * Service to fetch file metadata (including real md5Checksum) from Google Drive.
  */
 export async function fetchGoogleDriveData(
   accessToken: string,
@@ -163,7 +175,7 @@ export async function fetchGoogleDriveData(
     fileType = 'all',
     corpus = 'user',
     driveId,
-    maxFiles = 250,
+    maxFiles = 5000,
     pageSize = 100,
     onProgress,
   } = options;
@@ -173,24 +185,15 @@ export async function fetchGoogleDriveData(
   let isTruncated = false;
 
   const fields =
-    'nextPageToken, files(id, name, mimeType, size, modifiedTime, createdTime, webViewLink, thumbnailLink, iconLink, description, parents, trashed, shared, starred, owners(displayName, emailAddress, photoLink))';
+    'nextPageToken, files(id, name, mimeType, size, md5Checksum, modifiedTime, createdTime, webViewLink, thumbnailLink, iconLink, description, parents, trashed, shared, starred, owners(displayName, emailAddress, photoLink))';
 
   do {
     const params = new URLSearchParams();
     params.set('pageSize', String(Math.min(pageSize, 100)));
     params.set('fields', fields);
     params.set('supportsAllDrives', 'true');
-    params.set('includeItemsFromAllDrives', 'true');
     params.set('q', buildQuery(fileType));
-
-    if (corpus === 'allDrives') {
-      params.set('corpora', 'allDrives');
-    } else if (corpus === 'drive' && driveId) {
-      params.set('corpora', 'drive');
-      params.set('driveId', driveId);
-    } else {
-      params.set('corpora', 'user');
-    }
+    applyCorpusParams(params, corpus, driveId);
 
     if (pageToken) {
       params.set('pageToken', pageToken);
@@ -220,12 +223,13 @@ export async function fetchGoogleDriveData(
     const data = await response.json();
     const rawFiles: any[] = data.files || [];
 
-    for (const item of rawFiles) {
-      // Exclude folders from the flat searchable file list
+    for (let idx = 0; idx < rawFiles.length; idx++) {
+      const item = rawFiles[idx];
       if (item.mimeType === 'application/vnd.google-apps.folder') continue;
 
       const cat = mapMimeTypeToCategory(item.mimeType || '', item.name || '');
       const parsedSize = item.size ? parseInt(item.size, 10) : 0;
+      const md5 = typeof item.md5Checksum === 'string' && item.md5Checksum ? item.md5Checksum : undefined;
 
       const driveFile: DriveFile = {
         id: item.id,
@@ -237,7 +241,8 @@ export async function fetchGoogleDriveData(
         category: cat,
         isOffline: false,
         isEncrypted: false,
-        contentHash: item.id + '-' + (item.modifiedTime || ''),
+        md5Checksum: md5,
+        contentHash: md5 ? `md5:${md5}` : '',
         tags: [cat, 'drive', ...(item.shared ? ['shared'] : [])],
         semanticSummary:
           item.description ||
@@ -256,7 +261,10 @@ export async function fetchGoogleDriveData(
       files.push(driveFile);
 
       if (files.length >= maxFiles) {
-        isTruncated = Boolean(data.nextPageToken);
+        const hasMoreInPage = rawFiles
+          .slice(idx + 1)
+          .some(rem => rem.mimeType !== 'application/vnd.google-apps.folder');
+        isTruncated = Boolean(data.nextPageToken || hasMoreInPage);
         break;
       }
     }
@@ -269,6 +277,185 @@ export async function fetchGoogleDriveData(
   } while (pageToken);
 
   return { files, isTruncated };
+}
+
+/**
+ * Fetch folders from Google Drive matching the active corpus/shared drive.
+ */
+export async function fetchGoogleDriveFolders(
+  accessToken: string,
+  options: { corpus?: DriveCorpus; driveId?: string; maxFolders?: number } = {}
+): Promise<FolderItem[]> {
+  if (!accessToken) return [];
+
+  const { corpus = 'user', driveId, maxFolders = 500 } = options;
+  const folders: FolderItem[] = [];
+  let pageToken: string | undefined = undefined;
+
+  do {
+    const params = new URLSearchParams();
+    params.set('pageSize', '100');
+    params.set('fields', 'nextPageToken, files(id, name, parents)');
+    params.set('supportsAllDrives', 'true');
+    params.set('q', "mimeType = 'application/vnd.google-apps.folder' and trashed = false");
+    params.set('orderBy', 'name');
+    applyCorpusParams(params, corpus, driveId);
+    if (pageToken) params.set('pageToken', pageToken);
+
+    const url = 'https://www.googleapis.com/drive/v3/files?' + params.toString();
+    const res = await fetchWithBackoff(
+      url,
+      {
+        headers: {
+          Authorization: 'Bearer ' + accessToken,
+          Accept: 'application/json',
+        },
+      },
+      { maxRetries: 2, label: 'fetchGoogleDriveFolders' }
+    );
+
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => ({}));
+      throw new Error(
+        errJson?.error?.message || `Failed to load folders (${res.status}): ${res.statusText}`
+      );
+    }
+
+    const data = await res.json();
+    for (const item of data.files || []) {
+      folders.push({
+        id: item.id,
+        name: item.name || 'Untitled Folder',
+        parentId: item.parents?.[0],
+        isGoogleDriveFolder: true,
+      });
+      if (folders.length >= maxFolders) break;
+    }
+
+    pageToken = folders.length >= maxFolders ? undefined : data.nextPageToken;
+  } while (pageToken);
+
+  return folders;
+}
+
+/**
+ * Retrieve the real Drive file ID for "My Drive" root folder.
+ */
+export async function getMyDriveRootId(accessToken: string): Promise<string> {
+  const res = await fetchWithBackoff(
+    'https://www.googleapis.com/drive/v3/files/root?fields=id',
+    {
+      headers: {
+        Authorization: 'Bearer ' + accessToken,
+        Accept: 'application/json',
+      },
+    },
+    { maxRetries: 2, label: 'getMyDriveRootId' }
+  );
+
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err?.error?.message || `Failed to resolve root folder (${res.status})`);
+  }
+  const data = await res.json();
+  if (!data?.id) {
+    throw new Error('Google Drive did not return a root folder ID.');
+  }
+  return data.id;
+}
+
+/**
+ * Create a real folder on Google Drive (My Drive or Shared Drive).
+ */
+export async function createGoogleDriveFolder(
+  accessToken: string,
+  name: string,
+  parentId?: string
+): Promise<FolderItem> {
+  const trimmed = name.trim();
+  if (!trimmed) {
+    throw new Error('Folder name cannot be empty.');
+  }
+
+  const body: Record<string, any> = {
+    name: trimmed,
+    mimeType: 'application/vnd.google-apps.folder',
+  };
+  if (parentId) {
+    body.parents = [parentId];
+  }
+
+  const res = await fetchWithBackoff(
+    'https://www.googleapis.com/drive/v3/files?supportsAllDrives=true&fields=id,name,parents',
+    {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer ' + accessToken,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(body),
+    },
+    { maxRetries: 2, label: 'createGoogleDriveFolder' }
+  );
+
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err?.error?.message || `Folder creation failed (${res.status}): ${res.statusText}`);
+  }
+
+  const item = await res.json();
+  return {
+    id: item.id,
+    name: item.name || trimmed,
+    parentId: item.parents?.[0],
+    isGoogleDriveFolder: true,
+  };
+}
+
+/**
+ * Move a file on Google Drive using addParents / removeParents.
+ * Returns the authoritative parents list returned by Drive.
+ */
+export async function moveDriveFileToFolder(
+  accessToken: string,
+  fileId: string,
+  newParentId: string,
+  oldParents: string[] = []
+): Promise<{ id: string; parents: string[] }> {
+  const safeId = encodeURIComponent(fileId);
+  const toRemove = oldParents.filter(pid => pid && pid !== newParentId);
+
+  const params = new URLSearchParams();
+  params.set('addParents', newParentId);
+  if (toRemove.length > 0) {
+    params.set('removeParents', toRemove.join(','));
+  }
+  params.set('supportsAllDrives', 'true');
+  params.set('fields', 'id,parents');
+
+  const res = await fetchWithBackoff(
+    `https://www.googleapis.com/drive/v3/files/${safeId}?${params.toString()}`,
+    {
+      method: 'PATCH',
+      headers: {
+        Authorization: 'Bearer ' + accessToken,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({}),
+    },
+    { maxRetries: 2, label: 'moveDriveFileToFolder' }
+  );
+
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err?.error?.message || `Move failed (${res.status}): ${res.statusText}`);
+  }
+
+  const data = await res.json();
+  return {
+    id: data.id || fileId,
+    parents: Array.isArray(data.parents) ? data.parents : [newParentId],
+  };
 }
 
 /**
@@ -310,24 +497,20 @@ export async function uploadFileToDrive(
   file: File,
   folderId?: string
 ): Promise<DriveFile> {
+  const safeMimeType = (file.type || 'application/octet-stream').replace(/[\r\n]/g, '');
   const metadata: Record<string, any> = {
     name: file.name,
-    mimeType: file.type || 'application/octet-stream',
+    mimeType: safeMimeType,
   };
   if (folderId) {
     metadata.parents = [folderId];
   }
 
-  const boundary = '-------314159265358979323846';
+  const boundary = `drive-upload-${Date.now()}-${Math.random().toString(36).slice(2)}`;
   const delimiter = '\r\n--' + boundary + '\r\n';
   const closeDelim = '\r\n--' + boundary + '--';
 
-  const reader = new FileReader();
-  const fileData = await new Promise<ArrayBuffer>((resolve, reject) => {
-    reader.onload = () => resolve(reader.result as ArrayBuffer);
-    reader.onerror = () => reject(reader.error);
-    reader.readAsArrayBuffer(file);
-  });
+  const fileData = await file.arrayBuffer();
 
   const metadataPart =
     delimiter +
@@ -336,7 +519,7 @@ export async function uploadFileToDrive(
 
   const mediaPartHeader =
     delimiter +
-    `Content-Type: ${file.type || 'application/octet-stream'}\r\n\r\n`;
+    `Content-Type: ${safeMimeType}\r\n\r\n`;
 
   const enc = new TextEncoder();
   const part1 = enc.encode(metadataPart + mediaPartHeader);
@@ -349,7 +532,7 @@ export async function uploadFileToDrive(
   fullBody.set(part3, part1.length + part2.length);
 
   const res = await fetchWithBackoff(
-    'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true&fields=id,name,mimeType,size,modifiedTime,createdTime,webViewLink,thumbnailLink,iconLink',
+    'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true&fields=id,name,mimeType,size,md5Checksum,modifiedTime,createdTime,webViewLink,thumbnailLink,iconLink,parents',
     {
       method: 'POST',
       headers: {
@@ -367,49 +550,72 @@ export async function uploadFileToDrive(
   }
 
   const item = await res.json();
-  const cat = mapMimeTypeToCategory(item.mimeType || file.type, item.name || file.name);
+  const cat = mapMimeTypeToCategory(item.mimeType || safeMimeType, item.name || file.name);
+  const md5 = typeof item.md5Checksum === 'string' && item.md5Checksum ? item.md5Checksum : undefined;
 
   return {
     id: item.id,
     name: item.name || file.name,
-    mimeType: item.mimeType || file.type || 'application/octet-stream',
+    mimeType: item.mimeType || safeMimeType,
     size: file.size,
     modifiedTime: item.modifiedTime || new Date().toISOString(),
     createdTime: item.createdTime || new Date().toISOString(),
     category: cat,
-    isOffline: true,
+    isOffline: false,
     isEncrypted: false,
-    contentHash: item.id + '-' + Date.now(),
+    md5Checksum: md5,
+    contentHash: md5 ? `md5:${md5}` : '',
     tags: [cat, 'drive', 'uploaded'],
-    semanticSummary: `Uploaded to Drive: ${item.name}`,
+    semanticSummary: `Uploaded to Drive: ${item.name || file.name}`,
     starred: false,
     webViewLink: item.webViewLink,
     thumbnailLink: item.thumbnailLink,
     iconLink: item.iconLink,
+    parents: item.parents || (folderId ? [folderId] : []),
     isGoogleDriveItem: true,
   };
 }
 
 /**
- * Delete / trash file in Google Drive
+ * Download raw bytes for offline pinning.
+ * Exports Google Workspace native docs/sheets/slides to readable formats.
  */
-export async function deleteFileFromDrive(
+export async function downloadDriveFileBytes(
   accessToken: string,
-  fileId: string
-): Promise<void> {
+  fileId: string,
+  mimeType: string
+): Promise<{ bytes: ArrayBuffer; contentType: string }> {
+  const safeId = encodeURIComponent(fileId);
+  let url: string;
+  let fallbackMime = mimeType || 'application/octet-stream';
+  if (mimeType === 'application/vnd.google-apps.document') {
+    url = `https://www.googleapis.com/drive/v3/files/${safeId}/export?mimeType=text%2Fplain`;
+    fallbackMime = 'text/plain';
+  } else if (mimeType === 'application/vnd.google-apps.spreadsheet') {
+    url = `https://www.googleapis.com/drive/v3/files/${safeId}/export?mimeType=text%2Fcsv`;
+    fallbackMime = 'text/csv';
+  } else if (mimeType === 'application/vnd.google-apps.presentation') {
+    url = `https://www.googleapis.com/drive/v3/files/${safeId}/export?mimeType=text%2Fplain`;
+    fallbackMime = 'text/plain';
+  } else {
+    url = `https://www.googleapis.com/drive/v3/files/${safeId}?alt=media&supportsAllDrives=true`;
+  }
+
   const res = await fetchWithBackoff(
-    `https://www.googleapis.com/drive/v3/files/${fileId}?supportsAllDrives=true`,
+    url,
     {
-      method: 'DELETE',
       headers: { Authorization: 'Bearer ' + accessToken },
     },
-    { maxRetries: 2, label: 'deleteFileFromDrive' }
+    { maxRetries: 2, label: 'downloadDriveFileBytes' }
   );
 
-  if (!res.ok && res.status !== 404) {
+  if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    throw new Error(err?.error?.message || `Delete failed: ${res.statusText}`);
+    throw new Error(err?.error?.message || `Download failed (${res.status}): ${res.statusText}`);
   }
+
+  const contentType = res.headers.get('Content-Type') || fallbackMime;
+  return { bytes: await res.arrayBuffer(), contentType };
 }
 
 /**
@@ -420,8 +626,9 @@ export async function toggleStarInDrive(
   fileId: string,
   starred: boolean
 ): Promise<void> {
-  await fetchWithBackoff(
-    `https://www.googleapis.com/drive/v3/files/${fileId}?supportsAllDrives=true`,
+  const safeId = encodeURIComponent(fileId);
+  const res = await fetchWithBackoff(
+    `https://www.googleapis.com/drive/v3/files/${safeId}?supportsAllDrives=true`,
     {
       method: 'PATCH',
       headers: {
@@ -432,4 +639,9 @@ export async function toggleStarInDrive(
     },
     { maxRetries: 2, label: 'toggleStarInDrive' }
   );
+
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err?.error?.message || `Star update failed (${res.status}): ${res.statusText}`);
+  }
 }

@@ -6,10 +6,9 @@ import {
 import { DriveFile, FileCategory, VaultFile, FolderItem, AppTab } from '../types';
 import { formatBytes } from '../lib/driveApi';
 import { runSemanticSearch } from '../lib/searchEngine';
-import { DriveFileTypeFilter, DriveCorpus, SharedDriveInfo } from '../lib/googleDriveService';
+import { DriveFileTypeFilter, DriveCorpus, SharedDriveInfo, mapMimeTypeToCategory } from '../lib/googleDriveService';
 import { FileTypeSelector } from './FileTypeSelector';
 import { MoveToFolderModal } from './MoveToFolderModal';
-import { DeleteConfirmModal } from './DeleteConfirmModal';
 
 interface DashboardProps {
   files: DriveFile[];
@@ -17,10 +16,8 @@ interface DashboardProps {
   vaultFiles: VaultFile[];
   onUploadFile: (newFile: DriveFile) => void;
   onUploadToDrive?: (file: File) => Promise<void>;
-  onDeleteFile: (id: string) => void;
-  onDeleteMultipleFiles: (ids: string[]) => void;
-  onMoveFilesToFolder: (fileIds: string[], targetFolderId: string | undefined) => void;
-  onCreateFolder: (newFolder: FolderItem) => void;
+  onMoveFilesToFolder: (fileIds: string[], targetFolderId: string | undefined) => void | Promise<void>;
+  onCreateFolder: (name: string) => Promise<FolderItem | null>;
   onToggleStar: (id: string) => void;
   onToggleOffline: (id: string) => void;
   onSelectTab: (tab: AppTab) => void;
@@ -34,6 +31,7 @@ interface DashboardProps {
   driveFileTypeFilter?: DriveFileTypeFilter;
   onDriveFileTypeChange?: (fileType: DriveFileTypeFilter) => void;
   driveTruncated?: boolean;
+  syncCap?: number;
   driveCorpus?: DriveCorpus;
   sharedDriveId?: string;
   sharedDrives?: SharedDriveInfo[];
@@ -43,11 +41,12 @@ interface DashboardProps {
 }
 
 export const Dashboard: React.FC<DashboardProps> = ({
-  files, folders, vaultFiles, onUploadFile, onUploadToDrive, onDeleteFile, onDeleteMultipleFiles,
-  onMoveFilesToFolder, onCreateFolder, onToggleStar, onToggleOffline, onSelectTab,
+  files, folders, onUploadFile, onUploadToDrive,
+  onMoveFilesToFolder, onCreateFolder, onToggleStar,
   onSelectPreviewFile, isGoogleConnected = false, isGoogleLoading = false,
   googleUserEmail = '', onConnectGoogleDrive, onConnectDemoDrive, onSyncGoogleDrive,
   driveFileTypeFilter = 'all', onDriveFileTypeChange, driveTruncated = false,
+  syncCap = 5000,
   driveCorpus = 'user', sharedDriveId = '', sharedDrives = [], onDriveCorpusChange,
   searchTerm: controlledSearchTerm, onSearchChange,
 }) => {
@@ -58,16 +57,35 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const [selectedFileIds, setSelectedFileIds] = useState<Set<string>>(new Set());
   const [isMoveModalOpen, setIsMoveModalOpen] = useState(false);
   const [moveTargetFiles, setMoveTargetFiles] = useState<DriveFile[]>([]);
-  const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
-  const [deleteTargetFiles, setDeleteTargetFiles] = useState<DriveFile[]>([]);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const PAGE_SIZE = 60;
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
 
+  const toastTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  React.useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
   const showToast = (msg: string) => {
     setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 3500);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToastMessage(null), 3500);
   };
+
+  React.useEffect(() => {
+    const validIds = new Set(files.map(f => f.id));
+    setSelectedFileIds(prev => {
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (validIds.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [files]);
 
   const filteredFiles = useMemo(() => {
     let list = files;
@@ -92,7 +110,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const allVisibleSelected =
     visibleFiles.length > 0 && visibleFiles.every(f => selectedFileIds.has(f.id));
 
-  const selectedFilesList = useMemo(() => files.filter(f => selectedFileIds.has(f.id)), [files, selectedFileIds]);
+  const selectedFilesList = useMemo(
+    () => files.filter(f => selectedFileIds.has(f.id)),
+    [files, selectedFileIds]
+  );
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const uploaded = e.target.files?.[0];
@@ -110,10 +131,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
       return;
     }
 
-    let cat: FileCategory = 'document';
-    if (uploaded.type.startsWith('image/')) cat = 'image';
-    else if (uploaded.type.includes('sheet') || uploaded.name.endsWith('.xlsx')) cat = 'spreadsheet';
-    else if (uploaded.type.includes('zip')) cat = 'archive';
+    const cat: FileCategory = mapMimeTypeToCategory(uploaded.type || '', uploaded.name);
     onUploadFile({
       id: 'file-' + Date.now(),
       name: uploaded.name,
@@ -122,9 +140,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
       modifiedTime: new Date().toISOString(),
       createdTime: new Date().toISOString(),
       category: cat,
-      isOffline: true,
+      isOffline: false,
       isEncrypted: false,
-      contentHash: 'user-' + Date.now() + '-' + uploaded.size,
+      contentHash: '',
       tags: ['upload', 'local', cat],
       semanticSummary: 'Local only (not on Google Drive): ' + uploaded.name,
       starred: false,
@@ -160,16 +178,16 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 <span className="text-[10px] font-semibold text-emerald-600 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">Connected</span>
               </div>
               <p className="text-[11px] text-zinc-600 dark:text-zinc-400 mt-0.5">
-                {googleUserEmail || 'Signed in'} • {files.filter(f => f.isGoogleDriveItem).length} Drive files
+                {googleUserEmail || 'Signed in'} • {files.filter(f => f.isGoogleDriveItem).length} Drive files • {folders.length} folders
               </p>
               {driveTruncated && (
                 <p className="text-[10px] text-amber-700 dark:text-amber-400 mt-1 font-medium">
-                  List may be incomplete (sync capped at ~20k). Use type filters to narrow.
+                  List may be incomplete (sync capped at {syncCap.toLocaleString()} files). Use type filters to narrow.
                 </p>
               )}
             </div>
           </div>
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 flex-wrap">
             {onDriveCorpusChange && (
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 <label className="text-zinc-500 font-medium">Corpus</label>
@@ -207,7 +225,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
         <div className="rounded-2xl p-4 bg-gradient-to-r from-blue-50/70 to-zinc-50 dark:from-blue-950/20 dark:to-zinc-900 border border-blue-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h4 className="text-sm font-bold">Connect Google Drive</h4>
-            <p className="text-[11px] text-zinc-600 dark:text-zinc-400">Sign in to sync, search, and upload to Drive.</p>
+            <p className="text-[11px] text-zinc-600 dark:text-zinc-400">Sign in to sync, search, organize with Move, and upload to Drive.</p>
           </div>
           <div className="flex gap-2">
             {onConnectGoogleDrive && (
@@ -230,15 +248,21 @@ export const Dashboard: React.FC<DashboardProps> = ({
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative flex-1 min-w-[160px]">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-400" />
-          <input value={searchTerm} onChange={e => setSearchTerm(e.target.value)} placeholder="Search files..."
+          <input value={searchTerm} onChange={e => setSearchTerm(e.target.value)} placeholder="Search files (English / देवनागरी)..."
             className="w-full pl-9 pr-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-sm" />
         </div>
         <select value={filterCategory} onChange={e => setFilterCategory(e.target.value)}
           className="px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-semibold">
           <option value="all">All types</option>
           <option value="document">Documents</option>
-          <option value="image">Images</option>
           <option value="spreadsheet">Spreadsheets</option>
+          <option value="presentation">Presentations</option>
+          <option value="pdf">PDFs</option>
+          <option value="image">Images</option>
+          <option value="video">Videos</option>
+          <option value="audio">Audio</option>
+          <option value="archive">Archives</option>
+          <option value="code">Code</option>
           <option value="starred">Starred</option>
           <option value="google_drive">Google Drive</option>
         </select>
@@ -272,12 +296,11 @@ export const Dashboard: React.FC<DashboardProps> = ({
             <span className="font-semibold text-blue-600">{selectedFilesList.length} selected</span>
             <button
               type="button"
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-indigo-600 text-white font-bold"
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold"
               onClick={() => { setMoveTargetFiles(selectedFilesList); setIsMoveModalOpen(true); }}
             >
               <FolderInput className="w-3.5 h-3.5" /> Move to folder
             </button>
-            <button type="button" className="px-2 py-1.5 rounded-lg border text-red-600 font-semibold" onClick={() => { setDeleteTargetFiles(selectedFilesList); setIsDeleteModalOpen(true); }}>Delete</button>
             <button type="button" className="px-2 py-1.5 rounded-lg border" onClick={() => setSelectedFileIds(new Set())}>Clear</button>
           </>
         )}
@@ -343,24 +366,12 @@ export const Dashboard: React.FC<DashboardProps> = ({
         selectedFiles={moveTargetFiles}
         folders={folders}
         allFiles={files}
-        onConfirmMove={(folderId) => {
-          onMoveFilesToFolder(moveTargetFiles.map(f => f.id), folderId);
+        onConfirmMove={async (folderId) => {
+          await onMoveFilesToFolder(moveTargetFiles.map(f => f.id), folderId);
           setIsMoveModalOpen(false);
           setSelectedFileIds(new Set());
-          showToast('Files moved');
         }}
         onCreateFolder={onCreateFolder}
-      />
-      <DeleteConfirmModal
-        isOpen={isDeleteModalOpen}
-        onClose={() => setIsDeleteModalOpen(false)}
-        filesToDelete={deleteTargetFiles}
-        onConfirmDelete={() => {
-          onDeleteMultipleFiles(deleteTargetFiles.map(f => f.id));
-          setIsDeleteModalOpen(false);
-          setSelectedFileIds(new Set());
-          showToast('Delete requested');
-        }}
       />
     </div>
   );
