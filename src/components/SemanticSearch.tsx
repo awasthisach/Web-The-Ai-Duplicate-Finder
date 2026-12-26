@@ -1,24 +1,19 @@
 import React, { useState, useMemo } from 'react';
-import { Search, Sparkles, Star, HardDrive, ExternalLink, Filter, FileText, ArrowRight, FolderInput, X } from 'lucide-react';
-import { DriveFile, FolderItem } from '../types';
+import { Search, Sparkles, Star, HardDrive, ExternalLink, FileText, FolderInput, X } from 'lucide-react';
+import { DriveFile } from '../types';
 import { runSemanticSearch } from '../lib/searchEngine';
-import { formatBytes } from '../lib/driveApi';
+import { formatBytes, formatDate } from '../lib/driveApi';
 
 interface SemanticSearchProps {
   files: DriveFile[];
-  folders: FolderItem[];
   onSelectFile: (file: DriveFile) => void;
   onMoveFile?: (file: DriveFile) => void;
   onToggleStar: (id: string) => void;
   onToggleOffline: (id: string) => void;
-  accessToken?: string | null;
-  onRequestToken?: () => Promise<string | null>;
-  corpusKey?: string;
 }
 
 export const SemanticSearch: React.FC<SemanticSearchProps> = ({
   files,
-  folders,
   onSelectFile,
   onMoveFile,
   onToggleStar,
@@ -37,10 +32,10 @@ export const SemanticSearch: React.FC<SemanticSearchProps> = ({
       <div className="rounded-2xl p-5 bg-gradient-to-r from-blue-600 via-indigo-600 to-violet-600 text-white shadow-lg space-y-4">
         <div className="flex items-center gap-2">
           <Sparkles className="w-5 h-5 text-amber-300" />
-          <h2 className="text-base font-bold">Semantic & Hybrid Neural Search</h2>
+          <h2 className="text-base font-bold">Smart Search (Unicode &amp; Metadata)</h2>
         </div>
         <p className="text-xs text-blue-100 max-w-2xl">
-          Search your Google Drive and local files using natural language, concepts, or exact keywords.
+          Search your synced Google Drive and local files by filename, tags, category, or description — with full Hindi/Devanagari and English support.
         </p>
         <div className="relative">
           <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-400" />
@@ -95,7 +90,7 @@ export const SemanticSearch: React.FC<SemanticSearchProps> = ({
         {searchResults.length === 0 ? (
           <div className="text-center py-16 border border-dashed border-zinc-200 dark:border-zinc-800 rounded-2xl">
             <p className="text-xs text-zinc-500">No matching files found for &quot;{query}&quot;.</p>
-            <p className="text-[11px] text-zinc-400 mt-1">Try other keywords, synonyms, or reset the filter.</p>
+            <p className="text-[11px] text-zinc-400 mt-1">Try other keywords (English or देवनागरी) or reset the category filter.</p>
           </div>
         ) : (
           searchResults.map(({ file, score, matchedFields, matchSnippet }) => (
@@ -117,7 +112,7 @@ export const SemanticSearch: React.FC<SemanticSearchProps> = ({
                     </h3>
                     {score > 1 && (
                       <span className="text-[10px] px-2 py-0.5 rounded-md bg-blue-100 dark:bg-blue-950/80 text-blue-700 dark:text-blue-300 font-semibold">
-                        Relevance: {Math.round(score)}
+                        Score: {Math.round(score)}
                       </span>
                     )}
                     {file.isGoogleDriveItem && (
@@ -134,7 +129,7 @@ export const SemanticSearch: React.FC<SemanticSearchProps> = ({
                     <span>•</span>
                     <span className="capitalize">{file.category}</span>
                     <span>•</span>
-                    <span>Modified {new Date(file.modifiedTime).toLocaleDateString()}</span>
+                    <span>Modified {formatDate(file.modifiedTime)}</span>
                     {matchedFields.length > 0 && (
                       <>
                         <span>•</span>

@@ -5,11 +5,6 @@ import {
   X,
   Search,
   RefreshCw,
-  Sparkles,
-  ExternalLink,
-  ShieldCheck,
-  HardDrive,
-  FileText,
 } from 'lucide-react';
 import { Dashboard } from './components/Dashboard';
 import { Login } from './components/Login';
@@ -50,9 +45,9 @@ const TabLoadingFallback = () => (
 export default function App() {
   const {
     files, folders, vaultFiles, cachedOfflineCount,
-    isGoogleConnected, isGoogleLoading, googleAccessToken,
-    driveFileTypeFilter, setDriveFileTypeFilter, driveCorpus, setDriveCorpus,
-    sharedDriveId, setSharedDriveId, sharedDrives,
+    isGoogleConnected, isGoogleLoading,
+    driveFileTypeFilter, setDriveFileTypeFilter, driveCorpus,
+    sharedDriveId, sharedDrives,
     driveTruncated, driveNotification, setDriveNotification,
     authErrorModalOpen, setAuthErrorModalOpen, authErrorMessage,
     activeTab, setActiveTab, syncStats, previewFile, setPreviewFile,
@@ -60,12 +55,12 @@ export default function App() {
     showDriveToast,
     handleUploadFile, handleUploadToDrive, handleConnectDemoDrive,
     handleGoogleSignIn, handleGsiSignIn, handleGoogleSignOut, handleSyncGoogleDrive,
-    handleCreateFolder, handleMoveFilesToFolder, handleToggleStar, handleToggleOffline,
-    handleVerifyHashes, handleAddVaultFile, handleDeleteVaultFile,
-    makeCorpusKey, ensureValidToken, getAccessToken,
+    handleCorpusChange, handleCreateFolder, handleMoveFilesToFolder,
+    handleToggleStar, handleToggleOffline, handleVerifyHashes,
+    handleAddVaultFile, handleDeleteVaultFile,
   } = useDriveApp();
 
-  // Search input state in AppMain for basic keyword searches on synced files
+  // Unified search input shared between header and Dashboard
   const [searchQuery, setSearchQuery] = useState('');
 
   const matchingFilesCount = useMemo(() => {
@@ -77,6 +72,17 @@ export default function App() {
     if (!previewFile) return null;
     return files.find(f => f.id === previewFile.id) || previewFile;
   }, [files, previewFile]);
+
+  const rootLabel = useMemo(() => {
+    if (driveCorpus === 'drive' && sharedDriveId) {
+      const sd = sharedDrives.find(d => d.id === sharedDriveId);
+      return sd ? `Root (${sd.name})` : 'Root (Shared Drive)';
+    }
+    if (driveCorpus === 'allDrives') {
+      return 'Root (My Drive — My Drive items only)';
+    }
+    return 'Root (My Drive)';
+  }, [driveCorpus, sharedDriveId, sharedDrives]);
 
   return (
     <ErrorBoundary>
@@ -107,7 +113,7 @@ export default function App() {
             </div>
           </div>
 
-          {/* Search Input Field in AppMain */}
+          {/* Unified Search Input */}
           <div className="flex-1 max-w-xl relative">
             <div className="relative flex items-center">
               <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-400 pointer-events-none" />
@@ -116,7 +122,7 @@ export default function App() {
                 type="text"
                 value={searchQuery}
                 onChange={e => setSearchQuery(e.target.value)}
-                placeholder="Search synced files by name, type, or tags..."
+                placeholder="Search synced files (English / देवनागरी)..."
                 className="w-full pl-10 pr-24 py-2 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-zinc-100/80 dark:bg-zinc-800/80 text-xs font-medium text-zinc-900 dark:text-zinc-100 placeholder-zinc-500 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white dark:focus:bg-zinc-900 transition"
               />
               <div className="absolute right-2.5 flex items-center gap-1">
@@ -148,7 +154,6 @@ export default function App() {
               Diagnostics
             </button>
 
-            {/* Firebase Google Auth Login Component */}
             <Login
               userEmail={userProfile.email}
               userName={userProfile.displayName || 'Google User'}
@@ -179,8 +184,8 @@ export default function App() {
                 }`}
               >
                 {id === 'dashboard' ? 'Files & Dashboard' :
-                 id === 'search' ? 'Neural Semantic Search' :
-                 id === 'duplicates' ? 'Duplicate Finder' :
+                 id === 'search' ? 'Smart Search' :
+                 id === 'duplicates' ? 'Duplicate Organizer' :
                  id === 'vault' ? 'Encrypted Vault' :
                  id === 'storage_scanner' ? 'Device Storage' :
                  'Offline Files'}
@@ -218,7 +223,7 @@ export default function App() {
                 </span>
               </div>
               <p className="text-xs text-zinc-600 dark:text-zinc-400 max-w-xl">
-                Sign in with Google to allow this application to fetch file metadata directly from your Google Drive for instant keyword filtering and semantic search.
+                Sign in with Google to sync file metadata and MD5 checksums directly from your Google Drive for fast Unicode search, safe Move organization, and offline pinning.
               </p>
             </div>
 
@@ -253,7 +258,6 @@ export default function App() {
           <Dashboard
             files={files}
             folders={folders}
-            vaultFiles={vaultFiles}
             onUploadFile={handleUploadFile}
             onUploadToDrive={handleUploadToDrive}
             onMoveFilesToFolder={handleMoveFilesToFolder}
@@ -278,39 +282,27 @@ export default function App() {
             driveCorpus={driveCorpus}
             sharedDriveId={sharedDriveId}
             sharedDrives={sharedDrives}
-            onDriveCorpusChange={(c, id) => {
-              setDriveCorpus(c);
-              setSharedDriveId(id || '');
-              try {
-                sessionStorage.setItem('drive_corpus', c);
-                if (id) sessionStorage.setItem('drive_shared_id', id);
-                else sessionStorage.removeItem('drive_shared_id');
-              } catch {}
-              handleSyncGoogleDrive(undefined, c, id);
-            }}
+            rootLabel={rootLabel}
+            onDriveCorpusChange={handleCorpusChange}
             searchTerm={searchQuery}
             onSearchChange={setSearchQuery}
           />
         )}
 
-        {/* Tab 2: Neural Semantic Search */}
+        {/* Tab 2: Smart Search (Unicode & Metadata) */}
         {activeTab === 'search' && (
           <React.Suspense fallback={<TabLoadingFallback />}>
             <SemanticSearch
               files={files}
-              folders={folders}
               onSelectFile={setPreviewFile}
               onMoveFile={f => setMoveTargetFiles([f])}
               onToggleStar={handleToggleStar}
               onToggleOffline={handleToggleOffline}
-              accessToken={googleAccessToken}
-              onRequestToken={async () => (await ensureValidToken()) || googleAccessToken || (await getAccessToken())}
-              corpusKey={makeCorpusKey(driveCorpus, sharedDriveId || undefined)}
             />
           </React.Suspense>
         )}
 
-        {/* Tab 3: Duplicate Finder (Move-only) */}
+        {/* Tab 3: Duplicate Organizer (Move-only) */}
         {activeTab === 'duplicates' && (
           <React.Suspense fallback={<TabLoadingFallback />}>
             <DuplicateFinder
@@ -341,7 +333,6 @@ export default function App() {
                 handleUploadFile(file);
                 showDriveToast('Imported to local list: ' + file.name);
               }}
-              onImportToVault={() => showDriveToast('Use Vault tab to encrypt notes')}
             />
           </React.Suspense>
         )}
@@ -410,7 +401,7 @@ export default function App() {
         </React.Suspense>
       )}
 
-      {/* Shared Move to Folder Modal (Search, Duplicate Finder, Preview) */}
+      {/* Shared Move to Folder Modal (Search, Duplicate Organizer, Preview) */}
       {moveTargetFiles.length > 0 && (
         <MoveToFolderModal
           isOpen={moveTargetFiles.length > 0}
@@ -418,6 +409,7 @@ export default function App() {
           selectedFiles={moveTargetFiles}
           folders={folders}
           allFiles={files}
+          rootLabel={rootLabel}
           onConfirmMove={async folderId => {
             await handleMoveFilesToFolder(moveTargetFiles.map(f => f.id), folderId);
             setMoveTargetFiles([]);

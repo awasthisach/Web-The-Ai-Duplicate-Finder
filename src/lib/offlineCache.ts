@@ -82,6 +82,24 @@ export async function removeOfflineBlob(fileId: string): Promise<void> {
   }
 }
 
+export async function removeOfflineBlobs(fileIds: string[]): Promise<void> {
+  if (fileIds.length === 0) return;
+  try {
+    const db = await openOfflineDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      const store = tx.objectStore(STORE_NAME);
+      for (const id of fileIds) {
+        store.delete(id);
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // Ignore
+  }
+}
+
 export function isOfflineAvailable(): boolean {
   return typeof indexedDB !== 'undefined';
 }

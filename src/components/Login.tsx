@@ -1,5 +1,5 @@
 import React from 'react';
-import { User, ShieldCheck, LogOut, CheckCircle2, Cloud, RefreshCw, Loader2 } from 'lucide-react';
+import { User, LogOut, CheckCircle2, RefreshCw, Loader2 } from 'lucide-react';
 
 interface LoginProps {
   userEmail: string;

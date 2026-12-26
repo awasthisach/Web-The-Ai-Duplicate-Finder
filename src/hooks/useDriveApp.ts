@@ -24,13 +24,28 @@ import {
   SharedDriveInfo,
 } from '../lib/googleDriveService';
 import { computeSha256Hex } from '../lib/vaultCrypto';
-import { getOfflineBlob, saveOfflineBlob, removeOfflineBlob } from '../lib/offlineCache';
+import { getOfflineBlob, saveOfflineBlob, removeOfflineBlob, removeOfflineBlobs } from '../lib/offlineCache';
 import { loadAppState, saveAppState } from '../lib/appDb';
 
 const LEGACY_LS_FILES = 'drive_app_files_v2';
 const LEGACY_LS_FOLDERS = 'drive_app_folders_v2';
 const LEGACY_LS_VAULT = 'drive_app_vault_v2';
 export const SYNC_MAX_FILES = 5000;
+
+export function readSavedDriveCorpus(): { corpus: DriveCorpus; sharedDriveId: string } {
+  try {
+    if (typeof sessionStorage === 'undefined') {
+      return { corpus: 'user', sharedDriveId: '' };
+    }
+    const raw = sessionStorage.getItem('drive_corpus');
+    const savedId = sessionStorage.getItem('drive_shared_id') || '';
+    if (raw === 'allDrives') return { corpus: 'allDrives', sharedDriveId: '' };
+    if (raw === 'drive' && savedId) return { corpus: 'drive', sharedDriveId: savedId };
+  } catch {
+    // Ignore storage restrictions
+  }
+  return { corpus: 'user', sharedDriveId: '' };
+}
 
 export function useDriveApp() {
   const [files, setFiles] = useState<DriveFile[]>(INITIAL_DEMO_FILES);
@@ -49,8 +64,8 @@ export function useDriveApp() {
   });
 
   const [driveFileTypeFilter, setDriveFileTypeFilter] = useState<DriveFileTypeFilter>('all');
-  const [driveCorpus, setDriveCorpus] = useState<DriveCorpus>('user');
-  const [sharedDriveId, setSharedDriveId] = useState<string>('');
+  const [driveCorpus, setDriveCorpus] = useState<DriveCorpus>(() => readSavedDriveCorpus().corpus);
+  const [sharedDriveId, setSharedDriveId] = useState<string>(() => readSavedDriveCorpus().sharedDriveId);
   const [sharedDrives, setSharedDrives] = useState<SharedDriveInfo[]>([]);
 
   const [driveTruncated, setDriveTruncated] = useState<boolean>(false);
@@ -385,17 +400,26 @@ export function useDriveApp() {
   // Sign out
   const handleGoogleSignOut = async () => {
     try {
+      const driveFileIds = files.filter(f => f.isGoogleDriveItem).map(f => f.id);
       await googleSignOut();
+      if (driveFileIds.length > 0) {
+        await removeOfflineBlobs(driveFileIds);
+      }
       setIsGoogleConnected(false);
       setGoogleAccessToken(null);
       setSharedDrives([]);
       setSharedDriveId('');
+      setDriveCorpus('user');
+      try {
+        sessionStorage.removeItem('drive_corpus');
+        sessionStorage.removeItem('drive_shared_id');
+      } catch {}
       setDriveTruncated(false);
       setUserProfile({ displayName: '', email: '', photoURL: '' });
       setSyncStats({ status: 'Ready', lastSyncedAt: null });
       setFiles(prev => prev.filter(f => !f.isGoogleDriveItem));
       setFolders(prev => prev.filter(f => !f.isGoogleDriveFolder));
-      showDriveToast('Signed out of Google Drive.');
+      showDriveToast('Signed out of Google Drive and cleared cached Drive blobs.');
     } catch (err) {
       console.warn('Sign out error:', err);
     }
@@ -713,9 +737,20 @@ export function useDriveApp() {
     showDriveToast('Vault item removed.');
   };
 
-  const makeCorpusKey = (corpus: DriveCorpus, driveId?: string) => {
-    return `${corpus}:${driveId || 'default'}`;
-  };
+  const handleCorpusChange = useCallback(
+    (corpus: DriveCorpus, driveId?: string) => {
+      const nextId = driveId || '';
+      setDriveCorpus(corpus);
+      setSharedDriveId(nextId);
+      try {
+        sessionStorage.setItem('drive_corpus', corpus);
+        if (nextId) sessionStorage.setItem('drive_shared_id', nextId);
+        else sessionStorage.removeItem('drive_shared_id');
+      } catch {}
+      handleSyncGoogleDrive(undefined, corpus, nextId);
+    },
+    [handleSyncGoogleDrive]
+  );
 
   const cachedOfflineCount = files.filter(f => f.isOffline).length;
 
@@ -730,9 +765,7 @@ export function useDriveApp() {
     driveFileTypeFilter,
     setDriveFileTypeFilter,
     driveCorpus,
-    setDriveCorpus,
     sharedDriveId,
-    setSharedDriveId,
     sharedDrives,
     driveTruncated,
     driveNotification,
@@ -757,6 +790,7 @@ export function useDriveApp() {
     handleGsiSignIn,
     handleGoogleSignOut,
     handleSyncGoogleDrive,
+    handleCorpusChange,
     handleCreateFolder,
     handleMoveFilesToFolder,
     handleToggleStar,
@@ -764,7 +798,6 @@ export function useDriveApp() {
     handleVerifyHashes,
     handleAddVaultFile,
     handleDeleteVaultFile,
-    makeCorpusKey,
     ensureValidToken,
     getAccessToken,
   };

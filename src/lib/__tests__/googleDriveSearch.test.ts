@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { searchFilesByKeyword, scoreFileByKeyword } from '../searchEngine';
+import { searchFilesByKeyword } from '../searchEngine';
 import { mapMimeTypeToCategory, fetchGoogleDriveData } from '../googleDriveService';
 import { DriveFile } from '../../types';
 

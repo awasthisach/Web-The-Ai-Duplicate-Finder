@@ -1,10 +1,10 @@
 import React, { useState, useMemo } from 'react';
 import {
   UploadCloud, Star, CheckCircle2, Cloud,
-  X, CheckSquare, Square, Search, RefreshCw, FolderInput,
+  X, CheckSquare, Square, RefreshCw, FolderInput, HardDrive,
 } from 'lucide-react';
-import { DriveFile, FileCategory, VaultFile, FolderItem, AppTab } from '../types';
-import { formatBytes } from '../lib/driveApi';
+import { DriveFile, FileCategory, FolderItem, AppTab } from '../types';
+import { formatBytes, formatDate } from '../lib/driveApi';
 import { runSemanticSearch } from '../lib/searchEngine';
 import { DriveFileTypeFilter, DriveCorpus, SharedDriveInfo, mapMimeTypeToCategory } from '../lib/googleDriveService';
 import { FileTypeSelector } from './FileTypeSelector';
@@ -13,7 +13,6 @@ import { MoveToFolderModal } from './MoveToFolderModal';
 interface DashboardProps {
   files: DriveFile[];
   folders: FolderItem[];
-  vaultFiles: VaultFile[];
   onUploadFile: (newFile: DriveFile) => void;
   onUploadToDrive?: (file: File) => Promise<void>;
   onMoveFilesToFolder: (fileIds: string[], targetFolderId: string | undefined) => void | Promise<void>;
@@ -35,6 +34,7 @@ interface DashboardProps {
   driveCorpus?: DriveCorpus;
   sharedDriveId?: string;
   sharedDrives?: SharedDriveInfo[];
+  rootLabel?: string;
   onDriveCorpusChange?: (corpus: DriveCorpus, driveId?: string) => void;
   searchTerm?: string;
   onSearchChange?: (term: string) => void;
@@ -42,18 +42,16 @@ interface DashboardProps {
 
 export const Dashboard: React.FC<DashboardProps> = ({
   files, folders, onUploadFile, onUploadToDrive,
-  onMoveFilesToFolder, onCreateFolder, onToggleStar,
+  onMoveFilesToFolder, onCreateFolder, onToggleStar, onToggleOffline,
   onSelectPreviewFile, isGoogleConnected = false, isGoogleLoading = false,
   googleUserEmail = '', onConnectGoogleDrive, onConnectDemoDrive, onSyncGoogleDrive,
   driveFileTypeFilter = 'all', onDriveFileTypeChange, driveTruncated = false,
   syncCap = 5000,
-  driveCorpus = 'user', sharedDriveId = '', sharedDrives = [], onDriveCorpusChange,
-  searchTerm: controlledSearchTerm, onSearchChange,
+  driveCorpus = 'user', sharedDriveId = '', sharedDrives = [], rootLabel = 'Root (My Drive)',
+  onDriveCorpusChange,
+  searchTerm = '', onSearchChange,
 }) => {
   const [filterCategory, setFilterCategory] = useState('all');
-  const [internalSearchTerm, setInternalSearchTerm] = useState('');
-  const searchTerm = controlledSearchTerm !== undefined ? controlledSearchTerm : internalSearchTerm;
-  const setSearchTerm = onSearchChange || setInternalSearchTerm;
   const [selectedFileIds, setSelectedFileIds] = useState<Set<string>>(new Set());
   const [isMoveModalOpen, setIsMoveModalOpen] = useState(false);
   const [moveTargetFiles, setMoveTargetFiles] = useState<DriveFile[]>([]);
@@ -176,6 +174,11 @@ export const Dashboard: React.FC<DashboardProps> = ({
               <div className="flex items-center gap-2 flex-wrap">
                 <span className="text-sm font-bold">Google Drive Live Sync</span>
                 <span className="text-[10px] font-semibold text-emerald-600 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">Connected</span>
+                {driveFileTypeFilter !== 'all' && (
+                  <span className="text-[10px] font-semibold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/40 px-2 py-0.5 rounded-full border border-indigo-200 dark:border-indigo-800 capitalize">
+                    Sync filter: {driveFileTypeFilter}
+                  </span>
+                )}
               </div>
               <p className="text-[11px] text-zinc-600 dark:text-zinc-400 mt-0.5">
                 {googleUserEmail || 'Signed in'} • {files.filter(f => f.isGoogleDriveItem).length} Drive files • {folders.length} folders
@@ -245,28 +248,38 @@ export const Dashboard: React.FC<DashboardProps> = ({
         </div>
       )}
 
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="relative flex-1 min-w-[160px]">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-400" />
-          <input value={searchTerm} onChange={e => setSearchTerm(e.target.value)} placeholder="Search files (English / देवनागरी)..."
-            className="w-full pl-9 pr-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-sm" />
+      {/* Compact single-row filter & upload toolbar (uses unified header search bar) */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <select value={filterCategory} onChange={e => setFilterCategory(e.target.value)}
+            className="px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-semibold">
+            <option value="all">All types</option>
+            <option value="document">Documents</option>
+            <option value="spreadsheet">Spreadsheets</option>
+            <option value="presentation">Presentations</option>
+            <option value="pdf">PDFs</option>
+            <option value="image">Images</option>
+            <option value="video">Videos</option>
+            <option value="audio">Audio</option>
+            <option value="archive">Archives</option>
+            <option value="code">Code</option>
+            <option value="starred">Starred</option>
+            <option value="google_drive">Google Drive</option>
+          </select>
+
+          {searchTerm.trim() && (
+            <span className="inline-flex items-center gap-1.5 text-xs px-2.5 py-1.5 rounded-lg bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800">
+              Showing matches for &ldquo;{searchTerm.trim()}&rdquo;
+              {onSearchChange && (
+                <button type="button" onClick={() => onSearchChange('')} className="hover:text-blue-900" aria-label="Clear search">
+                  <X className="w-3 h-3" />
+                </button>
+              )}
+            </span>
+          )}
         </div>
-        <select value={filterCategory} onChange={e => setFilterCategory(e.target.value)}
-          className="px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-semibold">
-          <option value="all">All types</option>
-          <option value="document">Documents</option>
-          <option value="spreadsheet">Spreadsheets</option>
-          <option value="presentation">Presentations</option>
-          <option value="pdf">PDFs</option>
-          <option value="image">Images</option>
-          <option value="video">Videos</option>
-          <option value="audio">Audio</option>
-          <option value="archive">Archives</option>
-          <option value="code">Code</option>
-          <option value="starred">Starred</option>
-          <option value="google_drive">Google Drive</option>
-        </select>
-        <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-blue-600 text-white text-xs font-bold cursor-pointer">
+
+        <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold cursor-pointer">
           <UploadCloud className="w-3.5 h-3.5" />
           {isGoogleConnected ? 'Upload to Drive' : 'Upload'}
           <input type="file" className="hidden" onChange={handleFileUpload} />
@@ -314,18 +327,37 @@ export const Dashboard: React.FC<DashboardProps> = ({
           <div key={file.id} className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-3 hover:border-blue-400 transition cursor-pointer"
             onClick={() => onSelectPreviewFile(file)}>
             <div className="flex items-start gap-2">
-              <button type="button" onClick={e => { e.stopPropagation(); toggleSelect(file.id); }} className="mt-0.5">
+              <button type="button" onClick={e => { e.stopPropagation(); toggleSelect(file.id); }} className="mt-0.5" aria-label={`Select ${file.name}`}>
                 {selectedFileIds.has(file.id) ? <CheckSquare className="w-4 h-4 text-blue-600" /> : <Square className="w-4 h-4 text-zinc-400" />}
               </button>
               <div className="min-w-0 flex-1">
                 <div className="text-sm font-semibold truncate">{file.name}</div>
-                <div className="text-[11px] text-zinc-500 mt-0.5">{formatBytes(file.size)} • {file.category}</div>
-                {file.isGoogleDriveItem && <span className="text-[10px] text-blue-600 font-semibold">Drive</span>}
+                <div className="text-[11px] text-zinc-500 mt-0.5">
+                  {formatBytes(file.size)} • {file.category} • {formatDate(file.modifiedTime)}
+                </div>
+                <div className="flex items-center gap-1.5 mt-1">
+                  {file.isGoogleDriveItem && <span className="text-[10px] text-blue-600 font-semibold">Drive</span>}
+                  {file.isOffline && <span className="text-[10px] text-emerald-600 font-semibold">Offline</span>}
+                </div>
               </div>
-              <div className="flex flex-col items-end gap-1 shrink-0">
-                <button type="button" onClick={e => { e.stopPropagation(); onToggleStar(file.id); }} title="Star">
-                  <Star className={`w-4 h-4 ${file.starred ? 'text-amber-500 fill-amber-500' : 'text-zinc-400'}`} />
-                </button>
+              <div className="flex flex-col items-end gap-1.5 shrink-0">
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={e => { e.stopPropagation(); onToggleOffline(file.id); }}
+                    title={file.isOffline ? 'Unpin offline' : 'Pin offline'}
+                    className={file.isOffline ? 'text-emerald-600' : 'text-zinc-400 hover:text-emerald-600'}
+                  >
+                    <HardDrive className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={e => { e.stopPropagation(); onToggleStar(file.id); }}
+                    title="Star"
+                  >
+                    <Star className={`w-4 h-4 ${file.starred ? 'text-amber-500 fill-amber-500' : 'text-zinc-400'}`} />
+                  </button>
+                </div>
                 <button
                   type="button"
                   title="Move to folder"
@@ -345,7 +377,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
       </div>
 
       {filteredFiles.length === 0 && (
-        <div className="text-center py-12 text-sm text-zinc-500">No files found. Connect Drive and Sync.</div>
+        <div className="text-center py-12 text-sm text-zinc-500">No files found. Try another search or sync Drive.</div>
       )}
 
       {filteredFiles.length > visibleCount && (
@@ -366,6 +398,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
         selectedFiles={moveTargetFiles}
         folders={folders}
         allFiles={files}
+        rootLabel={rootLabel}
         onConfirmMove={async (folderId) => {
           await onMoveFilesToFolder(moveTargetFiles.map(f => f.id), folderId);
           setIsMoveModalOpen(false);

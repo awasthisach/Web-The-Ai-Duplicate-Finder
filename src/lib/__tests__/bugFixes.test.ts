@@ -12,6 +12,8 @@ import {
 import { findDuplicates, countWorkspaceNativeFiles } from '../duplicateEngine';
 import { encryptVaultText, decryptVaultText, computeSha256Hex } from '../vaultCrypto';
 import { googleSignOut, setCachedAccessToken } from '../firebaseAuth';
+import { formatDate } from '../driveApi';
+import { readSavedDriveCorpus } from '../../hooks/useDriveApp';
 import { DriveFile } from '../../types';
 
 function makeFile(overrides: Partial<DriveFile>): DriveFile {
@@ -328,5 +330,54 @@ describe('vaultCrypto & OAuth revocation security', () => {
     expect(String(url)).not.toContain('secret-oauth-tok');
     expect(init.method).toBe('POST');
     expect(String(init.body)).toContain('token=secret-oauth-tok');
+  });
+});
+
+describe('Polish & edge-case guards', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('returns clear guidance when Drive rejects moving out of a Shared Drive', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          error: {
+            message: 'Moving items between shared drives is not supported',
+            errors: [{ reason: 'cannotMoveItemOutOfSharedDrive' }],
+          },
+        }),
+        { status: 403, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(moveDriveFileToFolder('tok', 'sd-file', 'my-root', ['sd-folder'])).rejects.toThrow(
+      /same Shared Drive/
+    );
+  });
+
+  it('formats valid ISO dates and guards invalid dates', () => {
+    expect(formatDate('')).toBe('Unknown date');
+    expect(formatDate('not-a-date')).toBe('Unknown date');
+    expect(formatDate('2026-12-26T00:00:00Z')).not.toBe('Unknown date');
+  });
+
+  it('safely restores drive_corpus and drive_shared_id from sessionStorage', () => {
+    const store = new Map<string, string>([
+      ['drive_corpus', 'drive'],
+      ['drive_shared_id', 'sd-42'],
+    ]);
+    vi.stubGlobal('sessionStorage', {
+      getItem: (k: string) => store.get(k) ?? null,
+    });
+    expect(readSavedDriveCorpus()).toEqual({ corpus: 'drive', sharedDriveId: 'sd-42' });
+
+    store.set('drive_corpus', 'allDrives');
+    expect(readSavedDriveCorpus()).toEqual({ corpus: 'allDrives', sharedDriveId: '' });
+
+    store.set('drive_corpus', 'drive');
+    store.delete('drive_shared_id');
+    expect(readSavedDriveCorpus()).toEqual({ corpus: 'user', sharedDriveId: '' });
   });
 });

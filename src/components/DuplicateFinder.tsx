@@ -2,7 +2,7 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { Copy, FolderInput, CheckCircle, Check, FileText, RefreshCw, Info } from 'lucide-react';
 import { DriveFile } from '../types';
 import { findDuplicates, countWorkspaceNativeFiles } from '../lib/duplicateEngine';
-import { formatBytes } from '../lib/driveApi';
+import { formatBytes, formatDate } from '../lib/driveApi';
 
 interface DuplicateFinderProps {
   files: DriveFile[];
@@ -231,7 +231,7 @@ export const DuplicateFinder: React.FC<DuplicateFinderProps> = ({
                       <div className="min-w-0 flex-1">
                         <div className="text-sm font-semibold truncate">{file.name}</div>
                         <div className="text-[11px] text-zinc-500">
-                          {formatBytes(file.size)} · {new Date(file.modifiedTime).toLocaleDateString()}
+                          {formatBytes(file.size)} · {formatDate(file.modifiedTime)}
                         </div>
                       </div>
                       {idx === 0 && (
