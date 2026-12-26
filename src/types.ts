@@ -1,0 +1,99 @@
+export type FileCategory =
+  | 'document'
+  | 'spreadsheet'
+  | 'presentation'
+  | 'pdf'
+  | 'image'
+  | 'video'
+  | 'audio'
+  | 'archive'
+  | 'code'
+  | 'other';
+
+export type AppTab =
+  | 'dashboard'
+  | 'search'
+  | 'duplicates'
+  | 'vault'
+  | 'storage_scanner'
+  | 'offline';
+
+export interface DriveFile {
+  id: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  modifiedTime: string;
+  createdTime: string;
+  category: FileCategory;
+  isOffline: boolean;
+  isEncrypted: boolean;
+  contentHash: string;
+  tags: string[];
+  semanticSummary: string;
+  starred: boolean;
+  webViewLink?: string;
+  thumbnailLink?: string;
+  iconLink?: string;
+  sharedWithMe?: boolean;
+  isGoogleDriveItem?: boolean;
+  parents?: string[];
+  description?: string;
+  owners?: Array<{
+    displayName?: string;
+    emailAddress?: string;
+    photoLink?: string;
+  }>;
+}
+
+export interface FolderItem {
+  id: string;
+  name: string;
+  color?: string;
+  parentId?: string;
+  fileCount?: number;
+}
+
+export interface VaultFile {
+  id: string;
+  name: string;
+  encryptedData: string;
+  iv: string;
+  salt: string;
+  size: number;
+  createdTime: string;
+  category: FileCategory;
+  tags: string[];
+  description?: string;
+}
+
+export interface UserProfile {
+  displayName: string;
+  email: string;
+  photoURL: string;
+}
+
+export type StorageSource = 'phone' | 'phone_internal' | 'sd_card';
+
+export interface DeviceStorageFile {
+  id: string;
+  name: string;
+  path: string;
+  source: StorageSource;
+  size: number;
+  mimeType: string;
+  category: FileCategory;
+  lastModified: string;
+  isLargeFile?: boolean;
+  isDuplicate?: boolean;
+  isCacheOrJunk?: boolean;
+  rawFileRef?: File;
+}
+
+export interface StorageDeviceStats {
+  deviceName: string;
+  totalBytes: number;
+  usedBytes: number;
+  freeBytes: number;
+  fileCount: number;
+}

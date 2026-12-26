@@ -1,0 +1,6 @@
+{
+  "name": "Drive Semantic Search Web",
+  "description": "Google Drive semantic search with neural embeddings, BM25 hybrid ranking, offline indexing, duplicate finder, and encrypted vault.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

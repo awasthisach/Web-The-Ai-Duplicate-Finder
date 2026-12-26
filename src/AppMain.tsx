@@ -1,0 +1,421 @@
+import React, { useState, useMemo } from 'react';
+import {
+  Cloud,
+  CheckCircle2,
+  X,
+  Search,
+  RefreshCw,
+  Sparkles,
+  ExternalLink,
+  ShieldCheck,
+  HardDrive,
+  FileText,
+} from 'lucide-react';
+import { Dashboard } from './components/Dashboard';
+import { Login } from './components/Login';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { MoveToFolderModal } from './components/MoveToFolderModal';
+import { AuthErrorModal } from './components/AuthErrorModal';
+import { useDriveApp } from './hooks/useDriveApp';
+import { downloadDiagnostics } from './lib/diagnostics';
+import { searchFilesByKeyword } from './lib/searchEngine';
+
+const DeviceStorageScanner = React.lazy(() =>
+  import('./components/DeviceStorageScanner').then(m => ({ default: m.DeviceStorageScanner }))
+);
+const PrivacyVault = React.lazy(() =>
+  import('./components/PrivacyVault').then(m => ({ default: m.PrivacyVault }))
+);
+const DuplicateFinder = React.lazy(() =>
+  import('./components/DuplicateFinder').then(m => ({ default: m.DuplicateFinder }))
+);
+const SemanticSearch = React.lazy(() =>
+  import('./components/SemanticSearch').then(m => ({ default: m.SemanticSearch }))
+);
+const OfflineFilesList = React.lazy(() =>
+  import('./components/OfflineFilesList').then(m => ({ default: m.OfflineFilesList }))
+);
+const FilePreviewModal = React.lazy(() =>
+  import('./components/FilePreviewModal').then(m => ({ default: m.FilePreviewModal }))
+);
+
+const TabLoadingFallback = () => (
+  <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-8 space-y-4 animate-pulse">
+    <div className="h-6 w-1/3 bg-zinc-200 dark:bg-zinc-800 rounded-lg" />
+    <div className="h-20 w-full bg-zinc-100 dark:bg-zinc-800/60 rounded-xl" />
+  </div>
+);
+
+export default function App() {
+  const {
+    files, folders, vaultFiles,
+    isGoogleConnected, isGoogleLoading, googleAccessToken,
+    driveFileTypeFilter, setDriveFileTypeFilter, driveCorpus, setDriveCorpus,
+    sharedDriveId, setSharedDriveId, sharedDrives,
+    driveTruncated, driveNotification, setDriveNotification,
+    authErrorModalOpen, setAuthErrorModalOpen, authErrorMessage,
+    activeTab, setActiveTab, syncStats, previewFile, setPreviewFile,
+    searchMoveTargetFile, setSearchMoveTargetFile, verifyBusy, userProfile,
+    showDriveToast,
+    handleUploadFile, handleUploadToDrive, handleConnectDemoDrive,
+    handleGoogleSignIn, handleGoogleSignOut, handleSyncGoogleDrive,
+    handleDeleteFile, handleRemoveMultipleFiles, handleCreateFolder,
+    handleMoveFilesToFolder, handleToggleStar, handleToggleOffline,
+    handleVerifyHashes, handleAddVaultFile, handleDeleteVaultFile,
+    makeCorpusKey, ensureValidToken, getAccessToken,
+  } = useDriveApp();
+
+  // Search input state in AppMain for basic keyword searches on synced files
+  const [searchQuery, setSearchQuery] = useState('');
+
+  const matchingFilesCount = useMemo(() => {
+    if (!searchQuery.trim()) return files.length;
+    return searchFilesByKeyword(files, searchQuery).length;
+  }, [files, searchQuery]);
+
+  return (
+    <div className="min-h-screen bg-zinc-50 dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100">
+      {/* Top Header */}
+      <header className="sticky top-0 z-40 border-b border-zinc-200 dark:border-zinc-800 bg-white/95 dark:bg-zinc-900/95 backdrop-blur px-4 py-2.5">
+        <div className="max-w-7xl mx-auto flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
+          {/* Logo & Status */}
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className="p-2 rounded-xl bg-blue-600 text-white shadow-sm">
+                <Cloud className="w-5 h-5" />
+              </div>
+              <div>
+                <h1 className="font-bold text-sm leading-tight text-zinc-900 dark:text-zinc-100">
+                  Google Drive Search
+                </h1>
+                <p className="text-[10px] text-zinc-500 font-medium">
+                  Semantic & Metadata Sync
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5 md:hidden">
+              <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full border border-zinc-200 dark:border-zinc-700 bg-zinc-100 dark:bg-zinc-800">
+                {syncStats.status}
+              </span>
+            </div>
+          </div>
+
+          {/* Search Input Field in AppMain */}
+          <div className="flex-1 max-w-xl relative">
+            <div className="relative flex items-center">
+              <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-400 pointer-events-none" />
+              <input
+                id="app-main-keyword-search"
+                type="text"
+                value={searchQuery}
+                onChange={e => setSearchQuery(e.target.value)}
+                placeholder="Search synced files by name, type, or tags..."
+                className="w-full pl-10 pr-24 py-2 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-zinc-100/80 dark:bg-zinc-800/80 text-xs font-medium text-zinc-900 dark:text-zinc-100 placeholder-zinc-500 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white dark:focus:bg-zinc-900 transition"
+              />
+              <div className="absolute right-2.5 flex items-center gap-1">
+                {searchQuery ? (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    className="p-1 rounded-md text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
+                    title="Clear search"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                ) : null}
+                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-zinc-200 dark:bg-zinc-700 text-zinc-600 dark:text-zinc-300">
+                  {matchingFilesCount}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* User Auth & Actions */}
+          <div className="flex items-center justify-end gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={downloadDiagnostics}
+              className="hidden lg:inline-flex text-xs px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 font-medium transition"
+              title="Export local diagnostics JSON"
+            >
+              Diagnostics
+            </button>
+
+            {/* Firebase Google Auth Login Component */}
+            <Login
+              userEmail={userProfile.email}
+              userName={userProfile.displayName || 'Google User'}
+              avatarUrl={userProfile.photoURL}
+              isConnected={isGoogleConnected}
+              isLoading={isGoogleLoading}
+              onSignIn={handleGoogleSignIn}
+              onSignOut={handleGoogleSignOut}
+              onSyncDrive={() => handleSyncGoogleDrive(driveFileTypeFilter)}
+            />
+          </div>
+        </div>
+      </header>
+
+      {/* Navigation Tabs */}
+      <nav className="border-b border-zinc-200 dark:border-zinc-800 bg-white/60 dark:bg-zinc-900/60 backdrop-blur px-4">
+        <div className="max-w-5xl mx-auto flex items-center justify-between">
+          <div className="flex gap-1 py-2 overflow-x-auto text-xs font-semibold scrollbar-none">
+            {(['dashboard', 'search', 'duplicates', 'vault', 'storage_scanner', 'offline'] as const).map(id => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setActiveTab(id)}
+                className={`px-3 py-1.5 rounded-lg whitespace-nowrap transition cursor-pointer ${
+                  activeTab === id
+                    ? 'bg-blue-600 text-white shadow-xs'
+                    : 'bg-transparent text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800'
+                }`}
+              >
+                {id === 'dashboard' ? 'Files & Dashboard' :
+                 id === 'search' ? 'Neural Semantic Search' :
+                 id === 'duplicates' ? 'Duplicate Finder' :
+                 id === 'vault' ? 'Encrypted Vault' :
+                 id === 'storage_scanner' ? 'Device Storage' :
+                 'Offline Files'}
+              </button>
+            ))}
+          </div>
+
+          {searchQuery && activeTab !== 'dashboard' && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('dashboard')}
+              className="text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1 shrink-0 ml-2"
+            >
+              <span>View {matchingFilesCount} search result(s)</span>
+            </button>
+          )}
+        </div>
+      </nav>
+
+      {/* Main Content Area */}
+      <main className="p-4 max-w-5xl mx-auto space-y-6">
+        {/* Google Drive Account Linking Banner when Disconnected */}
+        {!isGoogleConnected && (
+          <div className="rounded-2xl p-5 bg-gradient-to-r from-blue-50 via-indigo-50/60 to-white dark:from-blue-950/40 dark:via-indigo-950/20 dark:to-zinc-900 border border-blue-200 dark:border-blue-900/60 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <span className="p-1.5 rounded-lg bg-blue-600 text-white">
+                  <Cloud className="w-4 h-4" />
+                </span>
+                <h3 className="font-bold text-sm text-zinc-900 dark:text-zinc-100">
+                  Link your Google Drive Account
+                </h3>
+                <span className="text-[10px] font-semibold text-blue-700 dark:text-blue-300 bg-blue-100 dark:bg-blue-900/40 px-2 py-0.5 rounded-full">
+                  Firebase Auth
+                </span>
+              </div>
+              <p className="text-xs text-zinc-600 dark:text-zinc-400 max-w-xl">
+                Sign in with Google to allow this application to fetch file metadata directly from your Google Drive for instant keyword filtering and semantic search.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              <button
+                type="button"
+                onClick={handleGoogleSignIn}
+                disabled={isGoogleLoading}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-blue-600 text-white text-xs font-bold shadow-sm hover:bg-blue-700 transition disabled:opacity-50 min-h-[40px] cursor-pointer"
+              >
+                {isGoogleLoading ? (
+                  <RefreshCw className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Cloud className="w-4 h-4" />
+                )}
+                <span>Sign in with Google</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleConnectDemoDrive}
+                className="px-3.5 py-2.5 rounded-xl bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200 text-xs font-semibold hover:bg-zinc-50 dark:hover:bg-zinc-700/60 transition min-h-[40px] cursor-pointer"
+              >
+                Try Demo Drive
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Tab 1: Dashboard with Synced Files List & Search Results */}
+        {activeTab === 'dashboard' && (
+          <Dashboard
+            files={files}
+            folders={folders}
+            vaultFiles={vaultFiles}
+            onUploadFile={handleUploadFile}
+            onUploadToDrive={handleUploadToDrive}
+            onDeleteFile={handleDeleteFile}
+            onDeleteMultipleFiles={handleRemoveMultipleFiles}
+            onMoveFilesToFolder={handleMoveFilesToFolder}
+            onCreateFolder={handleCreateFolder}
+            onToggleStar={handleToggleStar}
+            onToggleOffline={handleToggleOffline}
+            onSelectTab={tab => setActiveTab(tab)}
+            onSelectPreviewFile={setPreviewFile}
+            isGoogleConnected={isGoogleConnected}
+            isGoogleLoading={isGoogleLoading}
+            googleUserEmail={userProfile.email}
+            onConnectGoogleDrive={handleGoogleSignIn}
+            onConnectDemoDrive={handleConnectDemoDrive}
+            onSyncGoogleDrive={handleSyncGoogleDrive}
+            driveFileTypeFilter={driveFileTypeFilter}
+            onDriveFileTypeChange={t => {
+              setDriveFileTypeFilter(t);
+              handleSyncGoogleDrive(t);
+            }}
+            driveTruncated={driveTruncated}
+            driveCorpus={driveCorpus}
+            sharedDriveId={sharedDriveId}
+            sharedDrives={sharedDrives}
+            onDriveCorpusChange={(c, id) => {
+              setDriveCorpus(c);
+              setSharedDriveId(id || '');
+              try {
+                sessionStorage.setItem('drive_corpus', c);
+                if (id) sessionStorage.setItem('drive_shared_id', id);
+                else sessionStorage.removeItem('drive_shared_id');
+              } catch {}
+              handleSyncGoogleDrive(undefined, c, id);
+            }}
+            searchTerm={searchQuery}
+            onSearchChange={setSearchQuery}
+          />
+        )}
+
+        {/* Tab 2: Neural Semantic Search */}
+        {activeTab === 'search' && (
+          <React.Suspense fallback={<TabLoadingFallback />}>
+            <SemanticSearch
+              files={files}
+              folders={folders}
+              onSelectFile={setPreviewFile}
+              onMoveFile={f => setSearchMoveTargetFile(f)}
+              onToggleStar={handleToggleStar}
+              onToggleOffline={handleToggleOffline}
+              accessToken={googleAccessToken}
+              onRequestToken={async () => (await ensureValidToken()) || googleAccessToken || (await getAccessToken())}
+              corpusKey={makeCorpusKey(driveCorpus, sharedDriveId || undefined)}
+            />
+          </React.Suspense>
+        )}
+
+        {/* Tab 3: Duplicate Finder */}
+        {activeTab === 'duplicates' && (
+          <React.Suspense fallback={<TabLoadingFallback />}>
+            <DuplicateFinder
+              files={files}
+              onRemoveFiles={handleRemoveMultipleFiles}
+              onVerifyHashes={handleVerifyHashes}
+              verifyBusy={verifyBusy}
+            />
+          </React.Suspense>
+        )}
+
+        {/* Tab 4: Encrypted Privacy Vault */}
+        {activeTab === 'vault' && (
+          <React.Suspense fallback={<TabLoadingFallback />}>
+            <PrivacyVault
+              vaultFiles={vaultFiles}
+              onAddVaultFile={handleAddVaultFile}
+              onDeleteVaultFile={handleDeleteVaultFile}
+            />
+          </React.Suspense>
+        )}
+
+        {/* Tab 5: Device Storage Scanner */}
+        {activeTab === 'storage_scanner' && (
+          <React.Suspense fallback={<TabLoadingFallback />}>
+            <DeviceStorageScanner
+              onImportToDrive={file => {
+                handleUploadFile(file);
+                showDriveToast('Imported to local list: ' + file.name);
+              }}
+              onImportToVault={() => showDriveToast('Use Vault tab to encrypt notes')}
+            />
+          </React.Suspense>
+        )}
+
+        {/* Tab 6: Offline Files List */}
+        {activeTab === 'offline' && (
+          <React.Suspense fallback={<TabLoadingFallback />}>
+            <OfflineFilesList
+              files={files}
+              onToggleOffline={handleToggleOffline}
+              onSelectFile={setPreviewFile}
+            />
+          </React.Suspense>
+        )}
+      </main>
+
+      <OfflineIndicator />
+
+      {/* Live Toast / Notifications */}
+      {driveNotification && (
+        <div className="fixed bottom-4 right-4 z-50 flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-zinc-900 text-zinc-100 shadow-2xl text-xs font-semibold max-w-sm animate-in slide-in-from-bottom-2 duration-200">
+          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+          <span>{driveNotification}</span>
+          <button
+            type="button"
+            onClick={() => setDriveNotification(null)}
+            className="p-1 hover:bg-zinc-800 rounded-md"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Auth Error & Setup Modal */}
+      <AuthErrorModal
+        isOpen={authErrorModalOpen}
+        errorMessage={authErrorMessage}
+        onClose={() => setAuthErrorModalOpen(false)}
+        onRetrySignIn={() => {
+          setAuthErrorModalOpen(false);
+          handleGoogleSignIn();
+        }}
+        onConnectDemoDrive={() => {
+          setAuthErrorModalOpen(false);
+          handleConnectDemoDrive();
+        }}
+        isLoading={isGoogleLoading}
+      />
+
+      {/* File Preview Modal */}
+      {previewFile && (
+        <React.Suspense fallback={null}>
+          <FilePreviewModal
+            file={previewFile}
+            onClose={() => setPreviewFile(null)}
+            onToggleOffline={() => handleToggleOffline(previewFile.id)}
+            onMove={() => {
+              setSearchMoveTargetFile(previewFile);
+              setPreviewFile(null);
+            }}
+          />
+        </React.Suspense>
+      )}
+
+      {/* Move to Folder Modal */}
+      {searchMoveTargetFile && (
+        <MoveToFolderModal
+          isOpen={Boolean(searchMoveTargetFile)}
+          onClose={() => setSearchMoveTargetFile(null)}
+          selectedFiles={[searchMoveTargetFile]}
+          folders={folders}
+          allFiles={files}
+          onConfirmMove={folderId => {
+            handleMoveFilesToFolder([searchMoveTargetFile.id], folderId);
+            setSearchMoveTargetFile(null);
+          }}
+          onCreateFolder={handleCreateFolder}
+        />
+      )}
+    </div>
+  );
+}
