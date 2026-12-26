@@ -1,0 +1,82 @@
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { requestGsiToken, ensureValidToken, SCOPES, setCachedAccessToken } from '../firebaseAuth';
+
+describe('firebaseAuth popup handling', () => {
+  afterEach(() => {
+    setCachedAccessToken(null);
+    vi.unstubAllGlobals();
+  });
+
+  it('uses a single non-redundant Drive scope', () => {
+    expect(SCOPES).toEqual(['https://www.googleapis.com/auth/drive']);
+  });
+
+  it('rejects with auth/popup-blocked when GIS fires popup_failed_to_open', async () => {
+    const requestAccessToken = vi.fn();
+    let capturedConfig: any;
+
+    vi.stubGlobal('window', {
+      google: {
+        accounts: {
+          oauth2: {
+            initTokenClient: vi.fn((cfg: any) => {
+              capturedConfig = cfg;
+              return { requestAccessToken };
+            }),
+          },
+        },
+      },
+    });
+
+    const promise = requestGsiToken('test-client-id', 'select_account');
+    expect(requestAccessToken).toHaveBeenCalledWith({ prompt: 'select_account' });
+    expect(typeof capturedConfig?.error_callback).toBe('function');
+
+    capturedConfig.error_callback({ type: 'popup_failed_to_open' });
+
+    await expect(promise).rejects.toMatchObject({
+      code: 'auth/popup-blocked',
+    });
+  });
+
+  it('rejects with auth/popup-closed-by-user when GIS fires popup_closed', async () => {
+    let capturedConfig: any;
+
+    vi.stubGlobal('window', {
+      google: {
+        accounts: {
+          oauth2: {
+            initTokenClient: vi.fn((cfg: any) => {
+              capturedConfig = cfg;
+              return { requestAccessToken: vi.fn() };
+            }),
+          },
+        },
+      },
+    });
+
+    const promise = requestGsiToken('test-client-id');
+    capturedConfig.error_callback({ type: 'popup_closed' });
+
+    await expect(promise).rejects.toMatchObject({
+      code: 'auth/popup-closed-by-user',
+    });
+  });
+
+  it('does not trigger a GIS popup during non-interactive ensureValidToken', async () => {
+    const initTokenClient = vi.fn();
+    vi.stubGlobal('window', {
+      google: {
+        accounts: {
+          oauth2: {
+            initTokenClient,
+          },
+        },
+      },
+    });
+
+    const token = await ensureValidToken('test-client-id');
+    expect(token).toBeNull();
+    expect(initTokenClient).not.toHaveBeenCalled();
+  });
+});

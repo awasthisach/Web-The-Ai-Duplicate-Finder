@@ -3,6 +3,7 @@ import { DriveFile, FolderItem, VaultFile, AppTab, UserProfile } from '../types'
 import { INITIAL_DEMO_FILES, INITIAL_FOLDERS } from '../lib/demoData';
 import {
   googleSignIn,
+  signInWithGsi,
   googleSignOut,
   initAuth,
   ensureValidToken,
@@ -208,7 +209,6 @@ export function useDriveApp() {
       const res = await googleSignIn();
       if (!res) {
         // User dismissed
-        setIsGoogleLoading(false);
         setSyncStats(prev => ({ ...prev, status: 'Ready' }));
         return;
       }
@@ -227,6 +227,39 @@ export function useDriveApp() {
     } catch (err: any) {
       console.error('Google Sign-In Error:', err);
       const msg = err?.message || 'Authentication failed';
+      setAuthErrorMessage(msg);
+      setAuthErrorModalOpen(true);
+      setSyncStats(prev => ({ ...prev, status: 'Auth error' }));
+    } finally {
+      setIsGoogleLoading(false);
+    }
+  };
+
+  // Direct GIS Sign-In (must be triggered directly by a user click)
+  const handleGsiSignIn = async () => {
+    setIsGoogleLoading(true);
+    setSyncStats(prev => ({ ...prev, status: 'Signing in...' }));
+
+    try {
+      const res = await signInWithGsi();
+      if (!res) {
+        setSyncStats(prev => ({ ...prev, status: 'Ready' }));
+        return;
+      }
+
+      setIsGoogleConnected(true);
+      setGoogleAccessToken(res.accessToken);
+      setUserProfile({
+        displayName: res.user.displayName || 'Google User',
+        email: res.user.email || '',
+        photoURL: res.user.photoURL || '',
+      });
+      showDriveToast('Google Drive account linked via Google Identity!');
+
+      await handleSyncGoogleDrive(undefined, undefined, undefined, res.accessToken);
+    } catch (err: any) {
+      console.error('GIS Sign-In Error:', err);
+      const msg = err?.message || 'Google Identity Sign-In failed';
       setAuthErrorMessage(msg);
       setAuthErrorModalOpen(true);
       setSyncStats(prev => ({ ...prev, status: 'Auth error' }));
@@ -399,6 +432,7 @@ export function useDriveApp() {
     handleUploadToDrive,
     handleConnectDemoDrive,
     handleGoogleSignIn,
+    handleGsiSignIn,
     handleGoogleSignOut,
     handleSyncGoogleDrive,
     handleDeleteFile,

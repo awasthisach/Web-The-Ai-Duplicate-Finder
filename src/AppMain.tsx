@@ -58,7 +58,7 @@ export default function App() {
     searchMoveTargetFile, setSearchMoveTargetFile, verifyBusy, userProfile,
     showDriveToast,
     handleUploadFile, handleUploadToDrive, handleConnectDemoDrive,
-    handleGoogleSignIn, handleGoogleSignOut, handleSyncGoogleDrive,
+    handleGoogleSignIn, handleGsiSignIn, handleGoogleSignOut, handleSyncGoogleDrive,
     handleDeleteFile, handleRemoveMultipleFiles, handleCreateFolder,
     handleMoveFilesToFolder, handleToggleStar, handleToggleOffline,
     handleVerifyHashes, handleAddVaultFile, handleDeleteVaultFile,
@@ -378,6 +378,10 @@ export default function App() {
         onRetrySignIn={() => {
           setAuthErrorModalOpen(false);
           handleGoogleSignIn();
+        }}
+        onRetryWithGsi={() => {
+          setAuthErrorModalOpen(false);
+          handleGsiSignIn();
         }}
         onConnectDemoDrive={() => {
           setAuthErrorModalOpen(false);

@@ -16,7 +16,6 @@ export const auth = getAuth(app);
 
 export const SCOPES = [
   'https://www.googleapis.com/auth/drive',
-  'https://www.googleapis.com/auth/drive.readonly',
 ];
 
 const provider = new GoogleAuthProvider();
@@ -37,6 +36,21 @@ let tokenExpiresAt: number =
     ? parseInt(sessionStorage.getItem(TOKEN_EXP_KEY) || '0', 10) || 0
     : 0;
 let isSigningIn = false;
+
+function isInIframe(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
+function makeAuthError(message: string, code: string): Error & { code: string } {
+  const err = new Error(message) as Error & { code: string };
+  err.code = code;
+  return err;
+}
 
 function persistToken(token: string | null, expiresInSeconds?: number) {
   cachedAccessToken = token;
@@ -66,8 +80,9 @@ function isTokenExpired(): boolean {
   return Date.now() >= tokenExpiresAt - 60_000;
 }
 
-export const requestGsiToken = async (
-  clientId: string
+export const requestGsiToken = (
+  clientId: string,
+  prompt: '' | 'none' | 'consent' | 'select_account' = ''
 ): Promise<{ user: Partial<User>; accessToken: string }> => {
   return new Promise((resolve, reject) => {
     if (typeof window === 'undefined') {
@@ -77,9 +92,26 @@ export const requestGsiToken = async (
 
     const google = (window as any).google;
     if (!google?.accounts?.oauth2) {
-      reject(new Error('Google Identity Services library is not loaded.'));
+      reject(
+        makeAuthError(
+          'Google Identity Services library is still loading. Please try again in a moment.',
+          'auth/gsi-not-loaded'
+        )
+      );
       return;
     }
+
+    let settled = false;
+    const settleResolve = (val: { user: Partial<User>; accessToken: string }) => {
+      if (settled) return;
+      settled = true;
+      resolve(val);
+    };
+    const settleReject = (err: unknown) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
 
     try {
       const tokenClient = google.accounts.oauth2.initTokenClient({
@@ -87,18 +119,23 @@ export const requestGsiToken = async (
         scope: SCOPES.join(' '),
         callback: async (tokenResponse: any) => {
           if (tokenResponse.error) {
-            reject(
-              new Error(
+            const code =
+              tokenResponse.error === 'access_denied'
+                ? 'auth/popup-closed-by-user'
+                : `auth/${tokenResponse.error}`;
+            settleReject(
+              makeAuthError(
                 tokenResponse.error_description ||
                   tokenResponse.error ||
-                  'OAuth token request failed'
+                  'OAuth token request failed',
+                code
               )
             );
             return;
           }
           const accessToken = tokenResponse.access_token;
           if (!accessToken) {
-            reject(new Error('No access token received from Google'));
+            settleReject(new Error('No access token received from Google'));
             return;
           }
           const expiresIn = Number(tokenResponse.expires_in) || 3600;
@@ -110,7 +147,7 @@ export const requestGsiToken = async (
             });
             if (userRes.ok) {
               const userData = await userRes.json();
-              resolve({
+              settleResolve({
                 user: {
                   displayName: userData.name || 'Google Drive User',
                   email: userData.email || '',
@@ -124,7 +161,7 @@ export const requestGsiToken = async (
             // Fallback
           }
 
-          resolve({
+          settleResolve({
             user: {
               displayName: 'Google Drive User',
               email: '',
@@ -133,11 +170,37 @@ export const requestGsiToken = async (
             accessToken,
           });
         },
+        error_callback: (error: any) => {
+          if (error?.type === 'popup_failed_to_open') {
+            settleReject(
+              makeAuthError(
+                'Popup window was blocked by the browser. Please allow popups for this site or open the app in a new tab.',
+                'auth/popup-blocked'
+              )
+            );
+            return;
+          }
+          if (error?.type === 'popup_closed') {
+            settleReject(
+              makeAuthError(
+                'Sign-in popup was closed before completing.',
+                'auth/popup-closed-by-user'
+              )
+            );
+            return;
+          }
+          settleReject(
+            makeAuthError(
+              error?.message || error?.type || 'Google Identity Services sign-in failed.',
+              'auth/gsi-error'
+            )
+          );
+        },
       });
 
-      tokenClient.requestAccessToken({ prompt: '' });
+      tokenClient.requestAccessToken({ prompt });
     } catch (err: any) {
-      reject(err);
+      settleReject(err);
     }
   });
 };
@@ -174,14 +237,16 @@ export const initAuth = (
   });
 };
 
+/**
+ * Initiates Firebase Google Sign-In directly inside the caller's click gesture.
+ * Never chains a second popup after an awaited failure (which loses transient
+ * user activation and gets blocked by browser popup blockers).
+ */
 export const googleSignIn = async (): Promise<{
   user: any;
   accessToken: string;
 } | null> => {
   isSigningIn = true;
-  let primaryError: any = null;
-
-  // Attempt standard Firebase signInWithPopup first
   try {
     const result = await signInWithPopup(auth, provider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
@@ -190,57 +255,72 @@ export const googleSignIn = async (): Promise<{
       persistToken(token, 3600);
       return { user: result.user, accessToken: token };
     }
-    // If credential didn't contain access token, try GSI or cached
-    if (cachedAccessToken) {
+    if (cachedAccessToken && !isTokenExpired()) {
       return { user: result.user, accessToken: cachedAccessToken };
     }
+    throw makeAuthError(
+      'Signed in with Google, but no Drive access token was returned. Please try Direct Google Sign-In (GIS).',
+      'auth/missing-access-token'
+    );
   } catch (error: any) {
-    primaryError = error;
+    const code = error?.code || '';
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      return null;
+    }
+
+    if (code === 'auth/popup-blocked') {
+      if (!isInIframe()) {
+        try {
+          await signInWithRedirect(auth, provider);
+          return new Promise(() => {});
+        } catch (redirectErr) {
+          console.warn('Redirect sign-in error:', redirectErr);
+        }
+      }
+      throw makeAuthError(
+        'Popup window was blocked by the browser or embedded preview. Please allow popups for this site or open the app in a new tab to sign in.',
+        'auth/popup-blocked'
+      );
+    }
+
     console.warn('Firebase popup sign-in encountered error:', error?.message || error);
+    throw error;
+  } finally {
+    isSigningIn = false;
   }
+};
 
-  // Fallback to Google Identity Services Token Client if configured
-  if (
-    typeof window !== 'undefined' &&
-    (window as any).google?.accounts?.oauth2 &&
-    (firebaseConfig as any).oAuthClientId
-  ) {
-    try {
-      const gsiResult = await requestGsiToken((firebaseConfig as any).oAuthClientId);
-      persistToken(gsiResult.accessToken, 3600);
-      return gsiResult;
-    } catch (gsiErr: any) {
-      const isCancelled =
-        gsiErr?.message?.includes('user_cancel') ||
-        gsiErr?.message?.includes('closed') ||
-        gsiErr?.error === 'access_denied';
-
-      if (isCancelled) {
-        return null;
-      }
-      console.warn('GSI fallback token request failed:', gsiErr);
+/**
+ * Direct Google Identity Services sign-in.
+ * Must be invoked directly from a user click handler to avoid popup blocking.
+ */
+export const signInWithGsi = async (): Promise<{
+  user: any;
+  accessToken: string;
+} | null> => {
+  isSigningIn = true;
+  try {
+    const cid = (firebaseConfig as any).oAuthClientId;
+    if (!cid) {
+      throw makeAuthError('Google OAuth Client ID is not configured.', 'auth/missing-client-id');
     }
-  }
+    const gsiResult = await requestGsiToken(cid, 'select_account');
+    persistToken(gsiResult.accessToken, 3600);
+    return gsiResult;
+  } catch (gsiErr: any) {
+    const isCancelled =
+      gsiErr?.code === 'auth/popup-closed-by-user' ||
+      gsiErr?.message?.includes('user_cancel') ||
+      gsiErr?.message?.includes('closed') ||
+      gsiErr?.error === 'access_denied';
 
-  if (primaryError) {
-    // If popup was blocked or closed, try redirect
-    const isPopupError =
-      primaryError?.code === 'auth/popup-closed-by-user' ||
-      primaryError?.code === 'auth/popup-blocked' ||
-      primaryError?.code === 'auth/cancelled-popup-request';
-
-    if (isPopupError) {
-      try {
-        await signInWithRedirect(auth, provider);
-        return new Promise(() => {});
-      } catch (redirectErr) {
-        console.warn('Redirect sign-in error:', redirectErr);
-      }
+    if (isCancelled) {
+      return null;
     }
-    throw primaryError;
+    throw gsiErr;
+  } finally {
+    isSigningIn = false;
   }
-
-  throw new Error('Google Sign-In could not be completed.');
 };
 
 export const googleSignOut = async (): Promise<void> => {
@@ -272,23 +352,33 @@ export const setCachedAccessToken = (token: string | null, expiresInSeconds?: nu
   persistToken(token, expiresInSeconds);
 };
 
-export const ensureValidToken = async (clientId?: string): Promise<string | null> => {
+/**
+ * Returns a valid cached access token without triggering a popup blocker.
+ * Pass `interactive: true` only when called directly from a user click handler.
+ */
+export const ensureValidToken = async (
+  clientId?: string,
+  interactive = false
+): Promise<string | null> => {
   if (cachedAccessToken && !isTokenExpired()) {
     return cachedAccessToken;
   }
+  if (!interactive) {
+    return null;
+  }
   const cid = clientId || (firebaseConfig as any).oAuthClientId;
   if (!cid || typeof window === 'undefined') {
-    return cachedAccessToken;
+    return null;
   }
   const google = (window as any).google;
   if (!google?.accounts?.oauth2) {
-    return cachedAccessToken;
+    return null;
   }
   try {
-    const res = await requestGsiToken(cid);
+    const res = await requestGsiToken(cid, '');
     return res.accessToken;
   } catch {
-    return cachedAccessToken;
+    return null;
   }
 };
 

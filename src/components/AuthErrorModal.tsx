@@ -7,6 +7,7 @@ interface AuthErrorModalProps {
   errorMessage: string;
   onConnectDemoDrive: () => void;
   onRetrySignIn: () => void;
+  onRetryWithGsi?: () => void;
   isLoading?: boolean;
 }
 
@@ -16,15 +17,25 @@ export const AuthErrorModal: React.FC<AuthErrorModalProps> = ({
   errorMessage,
   onConnectDemoDrive,
   onRetrySignIn,
+  onRetryWithGsi,
   isLoading = false,
 }) => {
   if (!isOpen) return null;
 
+  const lowerMsg = errorMessage.toLowerCase();
   const isUnauthorizedDomain =
-    errorMessage.toLowerCase().includes('unauthorized-domain') ||
-    errorMessage.toLowerCase().includes('origin') ||
-    errorMessage.toLowerCase().includes('mismatch') ||
-    errorMessage.toLowerCase().includes('not authorized');
+    lowerMsg.includes('unauthorized-domain') ||
+    lowerMsg.includes('origin') ||
+    lowerMsg.includes('mismatch') ||
+    lowerMsg.includes('not authorized');
+
+  const isPopupBlocked =
+    lowerMsg.includes('popup') ||
+    lowerMsg.includes('blocked') ||
+    lowerMsg.includes('failed to open');
+
+  const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+  const currentUrl = typeof window !== 'undefined' ? window.location.href : '';
 
   return (
     <div
@@ -77,21 +88,46 @@ export const AuthErrorModal: React.FC<AuthErrorModalProps> = ({
           {isUnauthorizedDomain ? (
             <>
               <p className="font-semibold text-blue-300">
-                🌐 डोमेन ऑथराइजेशन की आवश्यकता (Domain Authorization):
+                डोमेन ऑथराइजेशन की आवश्यकता (Domain Authorization):
               </p>
               <p className="text-zinc-300">
-                Google सुरक्षा कारणों से इस नए डेवलपमेंट लिंक को नहीं पहचान पा रहा है। इसे ठीक करने के लिए आपको Google Cloud Console में OAuth 2.0 Client IDs सेटिंग में <span className="text-white font-semibold">Authorized JavaScript origins</span> में यह लिंक (<code className="text-blue-300 bg-blue-950 px-1 py-0.5 rounded font-mono">https://ais-dev-y3xuzxdnayshpet3dy7dlt-608230001000.asia-southeast1.run.app</code>) जोड़ना होगा।
+                Google सुरक्षा कारणों से इस डेवलपमेंट लिंक को नहीं पहचान पा रहा है। Google Cloud Console में OAuth 2.0 Client IDs सेटिंग के <span className="text-white font-semibold">Authorized JavaScript origins</span> में यह लिंक जोड़ें:{' '}
+                <code className="text-blue-300 bg-blue-950 px-1 py-0.5 rounded font-mono break-all">
+                  {currentOrigin || 'https://your-app-origin'}
+                </code>
+              </p>
+            </>
+          ) : isPopupBlocked ? (
+            <>
+              <p className="font-semibold text-blue-300">
+                पॉपअप विंडो ब्लॉक हो गई (Popup Blocked):
+              </p>
+              <p className="text-zinc-300">
+                आपके ब्राउज़र या एम्बेडेड प्रीव्यू ने Google Sign-In पॉपअप विंडो को रोक दिया है। इस साइट के लिए पॉपअप की अनुमति (Allow popups) दें, या ऐप को नीचे दिए बटन से नए टैब में खोलकर साइन इन करें।
               </p>
             </>
           ) : (
             <p className="text-zinc-300">
-              Google Drive OAuth सेवा से जुड़ने में समस्या आई है। आप सीधे डेमो मोड से सारे फ़ीचर्स तुरंत टेस्ट कर सकते हैं।
+              Google Drive OAuth सेवा से जुड़ने में समस्या आई है। आप सीधे डेमो मोड से सारे फ़ीचर्स तुरंत टेस्ट कर सकते हैं या दोबारा साइन इन का प्रयास कर सकते हैं।
             </p>
           )}
         </div>
 
         {/* Primary Action Buttons */}
         <div className="space-y-2.5 pt-1">
+          {/* Open in New Tab when popup is blocked (safe anchor, no window.open) */}
+          {isPopupBlocked && currentUrl && (
+            <a
+              href={currentUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="w-full flex items-center justify-center gap-2 px-4 py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-lg shadow-emerald-600/20 transition"
+            >
+              <ExternalLink className="w-4 h-4 shrink-0" />
+              <span>नए टैब में खोलें (Open in New Tab to Sign In)</span>
+            </a>
+          )}
+
           {/* 1-Click Demo Drive Connect */}
           <button
             type="button"
@@ -104,6 +140,19 @@ export const AuthErrorModal: React.FC<AuthErrorModalProps> = ({
             <Sparkles className="w-4 h-4 text-amber-300 shrink-0" />
             <span>डेमो गूगल ड्राइव से कनेक्ट करें (Instant Demo Drive)</span>
           </button>
+
+          {/* Direct GIS Sign-In button preserving user click gesture */}
+          {onRetryWithGsi && (
+            <button
+              type="button"
+              onClick={onRetryWithGsi}
+              disabled={isLoading}
+              className="w-full flex items-center justify-center gap-2 px-4 py-3 rounded-2xl bg-zinc-800 hover:bg-zinc-700 text-blue-300 font-semibold text-xs border border-blue-900/50 transition cursor-pointer disabled:opacity-60"
+            >
+              <Cloud className="w-4 h-4 shrink-0" />
+              <span>Direct Google Identity (GIS) से साइन इन करें</span>
+            </button>
+          )}
 
           {/* Retry Button */}
           <button
