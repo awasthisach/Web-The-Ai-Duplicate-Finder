@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto';
 import { describe, it, expect } from 'vitest';
-import { saveOfflineBlob, getOfflineBlob, removeOfflineBlob } from '../offlineCache';
+import { saveOfflineBlob, getOfflineBlob, removeOfflineBlob, removeOfflineBlobs } from '../offlineCache';
 import { saveAppState, loadAppState } from '../appDb';
 import { DriveFile, FolderItem, VaultFile } from '../../types';
 
@@ -16,6 +16,18 @@ describe('offlineCache (IndexedDB)', () => {
 
     await removeOfflineBlob('file-idb-1');
     expect(await getOfflineBlob('file-idb-1')).toBeNull();
+  });
+
+  it('batch-removes orphaned Drive blobs on sign-out', async () => {
+    await saveOfflineBlob('drive-a', new Blob(['a']));
+    await saveOfflineBlob('drive-b', new Blob(['b']));
+    await saveOfflineBlob('local-c', new Blob(['c']));
+
+    await removeOfflineBlobs(['drive-a', 'drive-b']);
+    expect(await getOfflineBlob('drive-a')).toBeNull();
+    expect(await getOfflineBlob('drive-b')).toBeNull();
+    expect(await getOfflineBlob('local-c')).not.toBeNull();
+    await removeOfflineBlob('local-c');
   });
 });
 

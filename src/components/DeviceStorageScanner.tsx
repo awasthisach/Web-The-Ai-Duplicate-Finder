@@ -1,35 +1,22 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
-import {
-  Smartphone, HardDrive, FolderSearch, Trash2, Cloud, Lock, Copy, AlertTriangle,
-  CheckCircle2, Search, Filter, CheckSquare, Square, ArrowRightLeft, UploadCloud,
-  FileVideo, FileText, FileArchive, Image as ImageIcon, Sparkles, RefreshCw,
-  FolderOpen, Folder, X, Layers, Zap,
-} from 'lucide-react';
-import {
-  DeviceStorageFile, StorageSource, StorageDeviceStats, DriveFile, VaultFile, FileCategory,
-} from '../types';
-import { INITIAL_PHONE_STATS, INITIAL_SD_STATS, MOCK_DEVICE_FILES } from '../lib/deviceStorageMock';
+import { CheckCircle2, CheckSquare, Square, X } from 'lucide-react';
+import { DeviceStorageFile, StorageSource, DriveFile, FileCategory } from '../types';
+import { MOCK_DEVICE_FILES } from '../lib/deviceStorageMock';
 import { formatBytes } from '../lib/driveApi';
 import { mapMimeTypeToCategory } from '../lib/googleDriveService';
 
 interface DeviceStorageScannerProps {
   onImportToDrive: (file: DriveFile) => void;
-  onImportToVault: (vaultFile: VaultFile) => void;
-  onSelectPreviewFile?: (file: DriveFile) => void;
 }
 
 export const DeviceStorageScanner: React.FC<DeviceStorageScannerProps> = ({
-  onImportToDrive, onImportToVault, onSelectPreviewFile,
+  onImportToDrive,
 }) => {
   const [deviceFiles, setDeviceFiles] = useState<DeviceStorageFile[]>(MOCK_DEVICE_FILES);
-  const [phoneStats, setPhoneStats] = useState<StorageDeviceStats>(INITIAL_PHONE_STATS);
-  const [sdStats, setSdStats] = useState<StorageDeviceStats>(INITIAL_SD_STATS);
   const [isScanning, setIsScanning] = useState(false);
   const [scanProgress, setScanProgress] = useState(0);
   const [scanCurrentItem, setScanCurrentItem] = useState('');
-  const [lastScannedSource, setLastScannedSource] = useState('Phone Memory & SD Card');
   const [activeSourceFilter, setActiveSourceFilter] = useState<'all' | StorageSource>('all');
-  const [activeTypeFilter, setActiveTypeFilter] = useState<'all' | 'large' | 'duplicates' | 'junk' | 'video' | 'image' | 'document'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedFileIds, setSelectedFileIds] = useState<Set<string>>(new Set());
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -56,18 +43,12 @@ export const DeviceStorageScanner: React.FC<DeviceStorageScannerProps> = ({
     const q = searchQuery.trim().toLowerCase();
     return deviceFiles.filter(f => {
       if (activeSourceFilter !== 'all' && f.source !== activeSourceFilter) return false;
-      if (activeTypeFilter === 'large' && !f.isLargeFile) return false;
-      if (activeTypeFilter === 'duplicates' && !f.isDuplicate) return false;
-      if (activeTypeFilter === 'junk' && !f.isCacheOrJunk) return false;
-      if (activeTypeFilter === 'video' && f.category !== 'video') return false;
-      if (activeTypeFilter === 'image' && f.category !== 'image') return false;
-      if (activeTypeFilter === 'document' && f.category !== 'document') return false;
       if (q) {
         return f.name.toLowerCase().includes(q) || f.path.toLowerCase().includes(q);
       }
       return true;
     });
-  }, [deviceFiles, activeSourceFilter, activeTypeFilter, searchQuery]);
+  }, [deviceFiles, activeSourceFilter, searchQuery]);
 
   const selectedFiles = useMemo(
     () => deviceFiles.filter(f => selectedFileIds.has(f.id)),
@@ -122,7 +103,7 @@ export const DeviceStorageScanner: React.FC<DeviceStorageScannerProps> = ({
         category: f.category,
         isOffline: false,
         isEncrypted: false,
-        contentHash: `dev-${f.id}-${f.size}`,
+        contentHash: '',
         tags: [f.source, f.category, 'local-index'],
         semanticSummary: `Local index only (not uploaded to Drive): ${f.path}`,
         starred: false,
@@ -131,16 +112,12 @@ export const DeviceStorageScanner: React.FC<DeviceStorageScannerProps> = ({
     showToast(`Indexed ${filesToBackup.length} items locally (not uploaded to Google Drive — bytes stay on device).`);
   };
 
-  const handleEncryptToVault = (_filesToVault: DeviceStorageFile[]) => {
-    showToast('Encryption unavailable: device scan items have no file bytes. Use Privacy Vault to encrypt text you enter yourself.');
-  };
-
   const handleTriggerScan = () => {
     if (scanTimerRef.current) clearInterval(scanTimerRef.current);
     setIsScanning(true);
     setScanProgress(0);
     let step = 0;
-    const steps = ['Scanning media...', 'Checking duplicates...', 'Finalizing...'];
+    const steps = ['Scanning media...', 'Checking candidates...', 'Finalizing...'];
     scanTimerRef.current = setInterval(() => {
       step++;
       setScanProgress(Math.min(100, Math.round((step / steps.length) * 100)));
@@ -173,7 +150,7 @@ export const DeviceStorageScanner: React.FC<DeviceStorageScannerProps> = ({
 
       <div className="rounded-2xl bg-zinc-900 text-white p-5 space-y-3">
         <h2 className="text-lg font-bold">Device Storage Scanner (demo)</h2>
-        <p className="text-xs text-zinc-400">Mock + folder picker metadata. Does not wipe phone storage or upload bytes to Drive.</p>
+        <p className="text-xs text-zinc-400">Mock + browser folder picker metadata. Does not modify device storage or upload bytes to Drive.</p>
         <div className="flex flex-wrap gap-2">
           <button type="button" disabled={isScanning} onClick={handleTriggerScan}
             className="px-3 py-2 rounded-xl bg-blue-600 text-xs font-bold disabled:opacity-50">
@@ -190,7 +167,7 @@ export const DeviceStorageScanner: React.FC<DeviceStorageScannerProps> = ({
       <div className="flex flex-wrap gap-2 items-center">
         <input value={searchQuery} onChange={e => setSearchQuery(e.target.value)} placeholder="Filter files..."
           className="flex-1 min-w-[140px] px-3 py-2 rounded-xl border text-sm" />
-        <select value={activeSourceFilter} onChange={e => setActiveSourceFilter(e.target.value as any)}
+        <select value={activeSourceFilter} onChange={e => setActiveSourceFilter(e.target.value as 'all' | StorageSource)}
           className="px-3 py-2 rounded-xl border text-xs">
           <option value="all">All sources</option>
           <option value="phone_internal">Phone</option>
@@ -202,7 +179,6 @@ export const DeviceStorageScanner: React.FC<DeviceStorageScannerProps> = ({
         <div className="flex flex-wrap gap-2 text-xs">
           <span className="font-semibold">{selectedFiles.length} selected</span>
           <button type="button" className="px-2 py-1 rounded-lg border" onClick={() => handleBackupToDrive(selectedFiles)}>Index locally</button>
-          <button type="button" className="px-2 py-1 rounded-lg border" onClick={() => handleEncryptToVault(selectedFiles)}>Encrypt to Vault</button>
         </div>
       )}
 

@@ -448,7 +448,18 @@ export async function moveDriveFileToFolder(
 
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    throw new Error(err?.error?.message || `Move failed (${res.status}): ${res.statusText}`);
+    const rawMsg: string = err?.error?.message || `Move failed (${res.status}): ${res.statusText}`;
+    const reason: string = err?.error?.errors?.[0]?.reason || '';
+    if (
+      reason === 'cannotMoveItemOutOfSharedDrive' ||
+      rawMsg.toLowerCase().includes('shared drive') ||
+      rawMsg.toLowerCase().includes('team drive')
+    ) {
+      throw new Error(
+        'Cannot move this file out of its Shared Drive into another drive or My Drive Root. Select a folder inside the same Shared Drive.'
+      );
+    }
+    throw new Error(rawMsg);
   }
 
   const data = await res.json();

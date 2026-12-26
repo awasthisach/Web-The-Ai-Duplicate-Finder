@@ -11,7 +11,7 @@ import {
   FolderInput,
 } from 'lucide-react';
 import { DriveFile } from '../types';
-import { formatBytes } from '../lib/driveApi';
+import { formatBytes, formatDate } from '../lib/driveApi';
 import { getOfflineBlob } from '../lib/offlineCache';
 
 interface FilePreviewModalProps {
@@ -106,7 +106,7 @@ export const FilePreviewModal: React.FC<FilePreviewModalProps> = ({
         <div className="p-5 space-y-3 overflow-y-auto flex-1">
           <div className="text-xs text-zinc-500 flex flex-wrap gap-3">
             <span>{formatBytes(file.size)}</span>
-            <span className="inline-flex items-center gap-1"><Calendar className="w-3 h-3" />{new Date(file.modifiedTime).toLocaleString()}</span>
+            <span className="inline-flex items-center gap-1"><Calendar className="w-3 h-3" />{formatDate(file.modifiedTime)}</span>
             {file.isGoogleDriveItem && <span className="text-blue-600 font-semibold">Drive</span>}
           </div>
 

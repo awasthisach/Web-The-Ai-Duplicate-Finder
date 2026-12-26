@@ -8,6 +8,7 @@ interface MoveToFolderModalProps {
   selectedFiles: DriveFile[];
   folders: FolderItem[];
   allFiles?: DriveFile[];
+  rootLabel?: string;
   onConfirmMove: (folderId: string | undefined) => void | Promise<void>;
   onCreateFolder?: (name: string) => Promise<FolderItem | null>;
 }
@@ -17,6 +18,7 @@ export const MoveToFolderModal: React.FC<MoveToFolderModalProps> = ({
   onClose,
   selectedFiles,
   folders,
+  rootLabel = 'Root (My Drive)',
   onConfirmMove,
   onCreateFolder,
 }) => {
@@ -91,7 +93,7 @@ export const MoveToFolderModal: React.FC<MoveToFolderModalProps> = ({
                 : 'hover:bg-zinc-100 dark:hover:bg-zinc-800/60'
             }`}
           >
-            <span>Root (My Drive / Shared Drive)</span>
+            <span>{rootLabel}</span>
             {selectedFolderId === undefined && <Check className="w-4 h-4 text-blue-600" />}
           </button>
 
