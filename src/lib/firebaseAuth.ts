@@ -26,15 +26,9 @@ provider.setCustomParameters({
   prompt: 'select_account',
 });
 
-const TOKEN_KEY = 'gdrive_access_token';
-const TOKEN_EXP_KEY = 'gdrive_access_token_exp';
-
-let cachedAccessToken: string | null =
-  typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(TOKEN_KEY) : null;
-let tokenExpiresAt: number =
-  typeof sessionStorage !== 'undefined'
-    ? parseInt(sessionStorage.getItem(TOKEN_EXP_KEY) || '0', 10) || 0
-    : 0;
+// Keep OAuth access tokens in memory only (never in sessionStorage/localStorage)
+let cachedAccessToken: string | null = null;
+let tokenExpiresAt: number = 0;
 let isSigningIn = false;
 
 function isInIframe(): boolean {
@@ -58,19 +52,6 @@ function persistToken(token: string | null, expiresInSeconds?: number) {
     tokenExpiresAt = Date.now() + expiresInSeconds * 1000;
   } else if (!token) {
     tokenExpiresAt = 0;
-  }
-
-  try {
-    if (typeof sessionStorage === 'undefined') return;
-    if (token) {
-      sessionStorage.setItem(TOKEN_KEY, token);
-      if (tokenExpiresAt) sessionStorage.setItem(TOKEN_EXP_KEY, String(tokenExpiresAt));
-    } else {
-      sessionStorage.removeItem(TOKEN_KEY);
-      sessionStorage.removeItem(TOKEN_EXP_KEY);
-    }
-  } catch {
-    // Ignore storage restrictions
   }
 }
 
@@ -209,13 +190,20 @@ export const initAuth = (
   onAuthSuccess?: (user: User, token: string) => void,
   onAuthFailure?: () => void
 ) => {
+  let lastNotifiedUid: string | null = null;
+  const notifySuccess = (user: User, token: string) => {
+    if (lastNotifiedUid === user.uid && cachedAccessToken === token) return;
+    lastNotifiedUid = user.uid;
+    if (onAuthSuccess) onAuthSuccess(user, token);
+  };
+
   getRedirectResult(auth)
     .then(result => {
       if (result) {
         const credential = GoogleAuthProvider.credentialFromResult(result);
         if (credential?.accessToken) {
           persistToken(credential.accessToken, 3600);
-          if (onAuthSuccess) onAuthSuccess(result.user, cachedAccessToken!);
+          notifySuccess(result.user, cachedAccessToken!);
         }
       }
     })
@@ -225,12 +213,14 @@ export const initAuth = (
 
   return onAuthStateChanged(auth, async (user: User | null) => {
     if (user) {
-      if (cachedAccessToken) {
-        if (onAuthSuccess) onAuthSuccess(user, cachedAccessToken);
+      if (cachedAccessToken && !isTokenExpired()) {
+        if (!isSigningIn) notifySuccess(user, cachedAccessToken);
       } else if (!isSigningIn) {
+        lastNotifiedUid = null;
         if (onAuthFailure) onAuthFailure();
       }
     } else {
+      lastNotifiedUid = null;
       persistToken(null);
       if (onAuthFailure) onAuthFailure();
     }
@@ -334,10 +324,11 @@ export const googleSignOut = async (): Promise<void> => {
 
   if (token) {
     try {
-      await fetch(
-        'https://oauth2.googleapis.com/revoke?token=' + encodeURIComponent(token),
-        { method: 'POST', mode: 'no-cors' }
-      );
+      await fetch('https://oauth2.googleapis.com/revoke', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ token }).toString(),
+      });
     } catch {
       // Ignore revocation network failures
     }
@@ -377,16 +368,6 @@ export const ensureValidToken = async (
   try {
     const res = await requestGsiToken(cid, '');
     return res.accessToken;
-  } catch {
-    return null;
-  }
-};
-
-export const getFirebaseIdToken = async (): Promise<string | null> => {
-  const user = auth.currentUser;
-  if (!user) return null;
-  try {
-    return await user.getIdToken();
   } catch {
     return null;
   }

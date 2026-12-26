@@ -53,12 +53,18 @@ export const Login: React.FC<LoginProps> = ({
   return (
     <div className="flex items-center gap-1.5 sm:gap-2">
       <div className="flex items-center gap-2 px-2.5 py-1 rounded-full bg-zinc-100 dark:bg-zinc-800/80 border border-zinc-200/80 dark:border-zinc-700/60 min-h-[36px]">
-        <img
-          src={avatarUrl || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100&auto=format&fit=crop&q=80'}
-          alt={userName}
-          className="w-6 h-6 rounded-full ring-1 ring-zinc-300 dark:ring-zinc-600 object-cover"
-          referrerPolicy="no-referrer"
-        />
+        {avatarUrl ? (
+          <img
+            src={avatarUrl}
+            alt={userName}
+            className="w-6 h-6 rounded-full ring-1 ring-zinc-300 dark:ring-zinc-600 object-cover"
+            referrerPolicy="no-referrer"
+          />
+        ) : (
+          <div className="w-6 h-6 rounded-full bg-blue-100 dark:bg-blue-900/50 text-blue-600 dark:text-blue-300 ring-1 ring-zinc-300 dark:ring-zinc-600 flex items-center justify-center shrink-0">
+            <User className="w-3.5 h-3.5" />
+          </div>
+        )}
         <div className="hidden sm:block text-left">
           <p className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 leading-none truncate max-w-[120px]">
             {userName}

@@ -1,7 +1,6 @@
 export const EMBED_CONFIG = {
   endpoint:
-    (typeof import.meta !== 'undefined' && import.meta.env?.VITE_EMBED_ENDPOINT) ||
-    'https://drive-embed-worker.pages.dev/api/embed',
+    (typeof import.meta !== 'undefined' && import.meta.env?.VITE_EMBED_ENDPOINT) || '',
   model: 'text-embedding-004',
   version: 1,
   dimension: 768,

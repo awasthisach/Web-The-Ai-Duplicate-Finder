@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { Lock, Plus, Trash2, KeyRound } from 'lucide-react';
+import { Lock, Plus, Trash2, KeyRound, Eye, EyeOff, ShieldCheck, AlertCircle } from 'lucide-react';
 import { VaultFile } from '../types';
 import { formatBytes } from '../lib/driveApi';
+import { encryptVaultText, decryptVaultText } from '../lib/vaultCrypto';
 
 interface PrivacyVaultProps {
   vaultFiles: VaultFile[];
@@ -18,49 +19,129 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
   const [noteContent, setNoteContent] = useState('');
   const [passphrase, setPassphrase] = useState('');
   const [isAdding, setIsAdding] = useState(false);
+  const [isEncrypting, setIsEncrypting] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
 
-  const handleSave = (e: React.FormEvent) => {
+  // Decrypt modal/inline viewer state
+  const [activeDecryptId, setActiveDecryptId] = useState<string | null>(null);
+  const [unlockPassphrase, setUnlockPassphrase] = useState('');
+  const [decryptedText, setDecryptedText] = useState<Record<string, string>>({});
+  const [decryptError, setDecryptError] = useState<string | null>(null);
+  const [isDecrypting, setIsDecrypting] = useState(false);
+
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    setFormError(null);
     if (!noteTitle.trim() || !noteContent.trim()) return;
+    if (passphrase.length < 4) {
+      setFormError('Passphrase must be at least 4 characters.');
+      return;
+    }
 
-    const newVaultItem: VaultFile = {
-      id: 'vault-' + Date.now(),
-      name: noteTitle.trim(),
-      encryptedData: btoa(noteContent), // basic client-side obfuscation for demo
-      iv: 'iv-' + Date.now(),
-      salt: 'salt-' + Date.now(),
-      size: new Blob([noteContent]).size,
-      createdTime: new Date().toISOString(),
-      category: 'document',
-      tags: ['vault', 'secure'],
-      description: 'Encrypted local note',
-    };
+    setIsEncrypting(true);
+    try {
+      const payload = await encryptVaultText(noteContent, passphrase);
+      const newVaultItem: VaultFile = {
+        id: 'vault-' + Date.now(),
+        name: noteTitle.trim(),
+        encryptedData: payload.encryptedData,
+        iv: payload.iv,
+        salt: payload.salt,
+        size: new TextEncoder().encode(noteContent).byteLength,
+        createdTime: new Date().toISOString(),
+        category: 'document',
+        tags: ['vault', 'aes-gcm-256'],
+        description: 'Encrypted with PBKDF2 + AES-GCM-256',
+      };
 
-    onAddVaultFile(newVaultItem);
-    setNoteTitle('');
-    setNoteContent('');
-    setIsAdding(false);
+      onAddVaultFile(newVaultItem);
+      setNoteTitle('');
+      setNoteContent('');
+      setPassphrase('');
+      setIsAdding(false);
+    } catch (err: any) {
+      setFormError(err?.message || 'Failed to encrypt note.');
+    } finally {
+      setIsEncrypting(false);
+    }
+  };
+
+  const handleUnlock = async (vf: VaultFile) => {
+    setDecryptError(null);
+    if (!unlockPassphrase) {
+      setDecryptError('Please enter the passphrase.');
+      return;
+    }
+
+    setIsDecrypting(true);
+    try {
+      // Detect legacy base64-only entries created before AES-GCM upgrade
+      if (vf.iv.startsWith('iv-') && vf.salt.startsWith('salt-')) {
+        const binary = atob(vf.encryptedData);
+        const bytes = Uint8Array.from(binary, c => c.charCodeAt(0));
+        const decoded = new TextDecoder().decode(bytes);
+        setDecryptedText(prev => ({ ...prev, [vf.id]: decoded }));
+      } else {
+        const plaintext = await decryptVaultText(
+          { encryptedData: vf.encryptedData, iv: vf.iv, salt: vf.salt },
+          unlockPassphrase
+        );
+        setDecryptedText(prev => ({ ...prev, [vf.id]: plaintext }));
+      }
+      setUnlockPassphrase('');
+      setActiveDecryptId(null);
+    } catch (err: any) {
+      setDecryptError(err?.message || 'Failed to decrypt note.');
+    } finally {
+      setIsDecrypting(false);
+    }
+  };
+
+  const handleHide = (id: string) => {
+    setDecryptedText(prev => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+  };
+
+  const handleDelete = (id: string) => {
+    handleHide(id);
+    if (activeDecryptId === id) {
+      setActiveDecryptId(null);
+      setUnlockPassphrase('');
+      setDecryptError(null);
+    }
+    onDeleteVaultFile(id);
   };
 
   return (
     <div className="space-y-6">
       <div className="rounded-2xl p-5 bg-gradient-to-r from-purple-50 to-indigo-50 dark:from-purple-950/30 dark:to-indigo-950/20 border border-purple-200 dark:border-purple-900/40">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <div className="p-2.5 rounded-xl bg-purple-600 text-white">
               <Lock className="w-5 h-5" />
             </div>
             <div>
-              <h3 className="font-bold text-sm">Privacy Vault</h3>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h3 className="font-bold text-sm">Privacy Vault</h3>
+                <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-purple-100 dark:bg-purple-900/40 text-purple-700 dark:text-purple-300">
+                  <ShieldCheck className="w-3 h-3" /> AES-GCM 256-bit
+                </span>
+              </div>
               <p className="text-xs text-zinc-600 dark:text-zinc-400">
-                Encrypted, client-only storage for sensitive records and private notes.
+                Zero-knowledge client-side encryption using PBKDF2 (310,000 iterations) &amp; AES-GCM.
               </p>
             </div>
           </div>
           <button
             type="button"
-            onClick={() => setIsAdding(!isAdding)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-purple-600 text-white text-xs font-semibold"
+            onClick={() => {
+              setIsAdding(!isAdding);
+              setFormError(null);
+            }}
+            className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-purple-600 text-white text-xs font-semibold hover:bg-purple-700 transition cursor-pointer shrink-0"
           >
             <Plus className="w-4 h-4" />
             <span>New Encrypted Note</span>
@@ -70,7 +151,7 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
 
       {isAdding && (
         <form onSubmit={handleSave} className="p-4 rounded-2xl border border-purple-200 dark:border-purple-800 bg-white dark:bg-zinc-900 space-y-3">
-          <h4 className="text-xs font-bold uppercase tracking-wider text-purple-600">Add Vault Item</h4>
+          <h4 className="text-xs font-bold uppercase tracking-wider text-purple-600">Add Encrypted Vault Item</h4>
           <input
             type="text"
             placeholder="Title (e.g. Tax PINs, Recovery Keys)"
@@ -80,26 +161,45 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
             required
           />
           <textarea
-            placeholder="Confidential content..."
+            placeholder="Confidential content (supports Unicode / देवनागरी)..."
             value={noteContent}
             onChange={e => setNoteContent(e.target.value)}
             rows={3}
             className="w-full px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs"
             required
           />
+          <input
+            type="password"
+            placeholder="Encryption passphrase (min 4 characters — remember this to decrypt)"
+            value={passphrase}
+            onChange={e => setPassphrase(e.target.value)}
+            className="w-full px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs"
+            minLength={4}
+            required
+          />
+          {formError && (
+            <div className="flex items-center gap-1.5 text-xs text-rose-600 dark:text-rose-400">
+              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+              <span>{formError}</span>
+            </div>
+          )}
           <div className="flex justify-end gap-2">
             <button
               type="button"
-              onClick={() => setIsAdding(false)}
+              onClick={() => {
+                setIsAdding(false);
+                setFormError(null);
+              }}
               className="px-3 py-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 text-xs"
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="px-4 py-1.5 rounded-xl bg-purple-600 text-white text-xs font-semibold"
+              disabled={isEncrypting}
+              className="px-4 py-1.5 rounded-xl bg-purple-600 text-white text-xs font-semibold hover:bg-purple-700 disabled:opacity-60"
             >
-              Encrypt & Save
+              {isEncrypting ? 'Encrypting…' : 'Encrypt & Save'}
             </button>
           </div>
         </form>
@@ -111,32 +211,112 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
             <p className="text-xs text-zinc-500">Vault is empty.</p>
           </div>
         ) : (
-          vaultFiles.map(vf => (
-            <div
-              key={vf.id}
-              className="flex items-center justify-between p-3.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900"
-            >
-              <div className="flex items-center gap-3">
-                <div className="p-2 rounded-lg bg-purple-100 dark:bg-purple-900/40 text-purple-600">
-                  <KeyRound className="w-4 h-4" />
-                </div>
-                <div>
-                  <h4 className="text-xs font-semibold">{vf.name}</h4>
-                  <p className="text-[10px] text-zinc-500">
-                    {formatBytes(vf.size)} • Created {new Date(vf.createdTime).toLocaleDateString()}
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => onDeleteVaultFile(vf.id)}
-                className="p-1.5 rounded-lg text-zinc-400 hover:text-rose-600"
-                title="Delete note"
+          vaultFiles.map(vf => {
+            const isLegacy = vf.iv.startsWith('iv-') && vf.salt.startsWith('salt-');
+            const isUnlocked = Object.prototype.hasOwnProperty.call(decryptedText, vf.id);
+            const isPrompting = activeDecryptId === vf.id;
+
+            return (
+              <div
+                key={vf.id}
+                className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden"
               >
-                <Trash2 className="w-4 h-4" />
-              </button>
-            </div>
-          ))
+                <div className="flex items-center justify-between p-3.5 gap-2">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="p-2 rounded-lg bg-purple-100 dark:bg-purple-900/40 text-purple-600 shrink-0">
+                      <KeyRound className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h4 className="text-xs font-semibold truncate">{vf.name}</h4>
+                        {isLegacy && (
+                          <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300">
+                            Legacy (unencrypted base64)
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[10px] text-zinc-500">
+                        {formatBytes(vf.size)} • Created {new Date(vf.createdTime).toLocaleDateString()}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {isUnlocked ? (
+                      <button
+                        type="button"
+                        onClick={() => handleHide(vf.id)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-zinc-200 dark:border-zinc-700 text-[11px] font-semibold hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                        title="Hide note"
+                      >
+                        <EyeOff className="w-3.5 h-3.5" /> Hide
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveDecryptId(isPrompting ? null : vf.id);
+                          setUnlockPassphrase('');
+                          setDecryptError(null);
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-purple-200 dark:border-purple-800 text-purple-700 dark:text-purple-300 text-[11px] font-semibold hover:bg-purple-50 dark:hover:bg-purple-950/40"
+                        title="Decrypt and view note"
+                      >
+                        <Eye className="w-3.5 h-3.5" /> Decrypt
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleDelete(vf.id)}
+                      className="p-1.5 rounded-lg text-zinc-400 hover:text-rose-600"
+                      title="Delete note"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+
+                {isPrompting && !isUnlocked && (
+                  <div className="px-3.5 pb-3.5 pt-1 border-t border-zinc-100 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/40 space-y-2">
+                    <div className="flex gap-2">
+                      <input
+                        type="password"
+                        value={unlockPassphrase}
+                        onChange={e => setUnlockPassphrase(e.target.value)}
+                        onKeyDown={e => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleUnlock(vf);
+                          }
+                        }}
+                        placeholder={isLegacy ? 'Enter any value to view legacy note' : 'Enter passphrase to decrypt'}
+                        className="flex-1 px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs"
+                        autoFocus
+                      />
+                      <button
+                        type="button"
+                        disabled={isDecrypting}
+                        onClick={() => handleUnlock(vf)}
+                        className="px-3 py-1.5 rounded-lg bg-purple-600 text-white text-xs font-semibold hover:bg-purple-700 disabled:opacity-60"
+                      >
+                        {isDecrypting ? 'Decrypting…' : 'Unlock'}
+                      </button>
+                    </div>
+                    {decryptError && (
+                      <p className="text-[11px] text-rose-600 dark:text-rose-400">{decryptError}</p>
+                    )}
+                  </div>
+                )}
+
+                {isUnlocked && (
+                  <div className="px-3.5 pb-3.5 pt-2 border-t border-zinc-100 dark:border-zinc-800 bg-purple-50/40 dark:bg-purple-950/20">
+                    <pre className="text-xs whitespace-pre-wrap break-words font-mono text-zinc-800 dark:text-zinc-200">
+                      {decryptedText[vf.id]}
+                    </pre>
+                  </div>
+                )}
+              </div>
+            );
+          })
         )}
       </div>
     </div>

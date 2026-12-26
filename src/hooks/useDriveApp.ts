@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { DriveFile, FolderItem, VaultFile, AppTab, UserProfile } from '../types';
 import { INITIAL_DEMO_FILES, INITIAL_FOLDERS } from '../lib/demoData';
 import {
@@ -11,43 +11,32 @@ import {
 } from '../lib/firebaseAuth';
 import {
   fetchGoogleDriveData,
+  fetchGoogleDriveFolders,
+  getMyDriveRootId,
+  createGoogleDriveFolder,
+  moveDriveFileToFolder,
   uploadFileToDrive,
-  deleteFileFromDrive,
   toggleStarInDrive,
+  downloadDriveFileBytes,
   listSharedDrives,
   DriveFileTypeFilter,
   DriveCorpus,
   SharedDriveInfo,
 } from '../lib/googleDriveService';
+import { computeSha256Hex } from '../lib/vaultCrypto';
+import { getOfflineBlob, saveOfflineBlob, removeOfflineBlob } from '../lib/offlineCache';
+import { loadAppState, saveAppState } from '../lib/appDb';
 
-const STORAGE_KEY_FILES = 'drive_app_files_v2';
-const STORAGE_KEY_FOLDERS = 'drive_app_folders_v2';
-const STORAGE_KEY_VAULT = 'drive_app_vault_v2';
+const LEGACY_LS_FILES = 'drive_app_files_v2';
+const LEGACY_LS_FOLDERS = 'drive_app_folders_v2';
+const LEGACY_LS_VAULT = 'drive_app_vault_v2';
+export const SYNC_MAX_FILES = 5000;
 
 export function useDriveApp() {
-  const [files, setFiles] = useState<DriveFile[]>(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY_FILES);
-      if (saved) return JSON.parse(saved);
-    } catch {}
-    return INITIAL_DEMO_FILES;
-  });
-
-  const [folders, setFolders] = useState<FolderItem[]>(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY_FOLDERS);
-      if (saved) return JSON.parse(saved);
-    } catch {}
-    return INITIAL_FOLDERS;
-  });
-
-  const [vaultFiles, setVaultFiles] = useState<VaultFile[]>(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY_VAULT);
-      if (saved) return JSON.parse(saved);
-    } catch {}
-    return [];
-  });
+  const [files, setFiles] = useState<DriveFile[]>(INITIAL_DEMO_FILES);
+  const [folders, setFolders] = useState<FolderItem[]>(INITIAL_FOLDERS);
+  const [vaultFiles, setVaultFiles] = useState<VaultFile[]>([]);
+  const [dbHydrated, setDbHydrated] = useState<boolean>(false);
 
   const [isGoogleConnected, setIsGoogleConnected] = useState<boolean>(false);
   const [isGoogleLoading, setIsGoogleLoading] = useState<boolean>(false);
@@ -72,7 +61,7 @@ export function useDriveApp() {
 
   const [activeTab, setActiveTab] = useState<AppTab>('dashboard');
   const [previewFile, setPreviewFile] = useState<DriveFile | null>(null);
-  const [searchMoveTargetFile, setSearchMoveTargetFile] = useState<DriveFile | null>(null);
+  const [moveTargetFiles, setMoveTargetFiles] = useState<DriveFile[]>([]);
   const [verifyBusy, setVerifyBusy] = useState<boolean>(false);
 
   const [syncStats, setSyncStats] = useState<{
@@ -83,33 +72,225 @@ export function useDriveApp() {
     lastSyncedAt: null,
   });
 
-  // Save to localStorage
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY_FILES, JSON.stringify(files));
-    } catch {}
-  }, [files]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY_FOLDERS, JSON.stringify(folders));
-    } catch {}
-  }, [folders]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY_VAULT, JSON.stringify(vaultFiles));
-    } catch {}
-  }, [vaultFiles]);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const syncFnRef = useRef<
+    (
+      fileType?: DriveFileTypeFilter,
+      corpus?: DriveCorpus,
+      driveId?: string,
+      overrideToken?: string
+    ) => Promise<void>
+  >(async () => {});
 
   const showDriveToast = useCallback((msg: string) => {
     setDriveNotification(msg);
-    setTimeout(() => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => {
       setDriveNotification(prev => (prev === msg ? null : prev));
-    }, 4000);
+    }, 4500);
   }, []);
 
-  // Listen to Firebase Auth state
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
+  // Hydrate persisted state from IndexedDB (with one-time legacy localStorage migration)
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const [dbFiles, dbFolders, dbVault] = await Promise.all([
+          loadAppState<DriveFile[]>('files'),
+          loadAppState<FolderItem[]>('folders'),
+          loadAppState<VaultFile[]>('vault'),
+        ]);
+        if (cancelled) return;
+
+        if (dbFiles) {
+          setFiles(dbFiles);
+        } else {
+          try {
+            const legacy = localStorage.getItem(LEGACY_LS_FILES);
+            if (legacy) {
+              setFiles(JSON.parse(legacy));
+              localStorage.removeItem(LEGACY_LS_FILES);
+            }
+          } catch {}
+        }
+
+        if (dbFolders) {
+          setFolders(dbFolders);
+        } else {
+          try {
+            const legacy = localStorage.getItem(LEGACY_LS_FOLDERS);
+            if (legacy) {
+              setFolders(JSON.parse(legacy));
+              localStorage.removeItem(LEGACY_LS_FOLDERS);
+            }
+          } catch {}
+        }
+
+        if (dbVault) {
+          setVaultFiles(dbVault);
+        } else {
+          try {
+            const legacy = localStorage.getItem(LEGACY_LS_VAULT);
+            if (legacy) {
+              setVaultFiles(JSON.parse(legacy));
+              localStorage.removeItem(LEGACY_LS_VAULT);
+            }
+          } catch {}
+        }
+      } catch (err) {
+        console.warn('IndexedDB load failed:', err);
+        if (!cancelled) {
+          showDriveToast('Local storage (IndexedDB) unavailable; changes will stay in memory.');
+        }
+      } finally {
+        if (!cancelled) setDbHydrated(true);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [showDriveToast]);
+
+  // Persist changes to IndexedDB after initial hydration
+  useEffect(() => {
+    if (!dbHydrated) return;
+    saveAppState('files', files).catch(err => {
+      console.warn('Failed to persist files to IndexedDB:', err);
+      showDriveToast('Warning: could not save file metadata to local storage.');
+    });
+  }, [files, dbHydrated, showDriveToast]);
+
+  useEffect(() => {
+    if (!dbHydrated) return;
+    saveAppState('folders', folders).catch(err => {
+      console.warn('Failed to persist folders to IndexedDB:', err);
+      showDriveToast('Warning: could not save folders to local storage.');
+    });
+  }, [folders, dbHydrated, showDriveToast]);
+
+  useEffect(() => {
+    if (!dbHydrated) return;
+    saveAppState('vault', vaultFiles).catch(err => {
+      console.warn('Failed to persist vault to IndexedDB:', err);
+      showDriveToast('Warning: could not save encrypted vault to local storage.');
+    });
+  }, [vaultFiles, dbHydrated, showDriveToast]);
+
+  // Sync Google Drive files (including real md5Checksum) and folders
+  const handleSyncGoogleDrive = useCallback(
+    async (
+      fileType?: DriveFileTypeFilter,
+      corpus?: DriveCorpus,
+      driveId?: string,
+      overrideToken?: string
+    ) => {
+      const token =
+        overrideToken || (await ensureValidToken()) || googleAccessToken || (await getAccessToken());
+      if (!token) {
+        showDriveToast('Please connect to Google Drive first.');
+        return;
+      }
+
+      setIsGoogleLoading(true);
+      setSyncStats(prev => ({ ...prev, status: 'Syncing...' }));
+
+      try {
+        const typeToFetch = fileType || driveFileTypeFilter;
+        const corpusToFetch = corpus || driveCorpus;
+        const sharedId = driveId !== undefined ? driveId : sharedDriveId;
+
+        const [{ files: fetchedFiles, isTruncated }, fetchedFolders, drives] = await Promise.all([
+          fetchGoogleDriveData(token, {
+            fileType: typeToFetch,
+            corpus: corpusToFetch,
+            driveId: sharedId || undefined,
+            maxFiles: SYNC_MAX_FILES,
+          }),
+          fetchGoogleDriveFolders(token, {
+            corpus: corpusToFetch,
+            driveId: sharedId || undefined,
+          }).catch(err => {
+            console.warn('Folder sync warning:', err);
+            return null;
+          }),
+          listSharedDrives(token),
+        ]);
+
+        // Merge fetched Drive files with local files while keeping verified offline flags and local hashes.
+        // Authoritative Drive `parents` always win on sync.
+        setFiles(prev => {
+          const prevDriveMap = new Map<string, DriveFile>();
+          const nonDriveFiles: DriveFile[] = [];
+          for (const f of prev) {
+            if (f.isGoogleDriveItem) prevDriveMap.set(f.id, f);
+            else nonDriveFiles.push(f);
+          }
+
+          const mergedDrive = fetchedFiles.map(fetched => {
+            const existing = prevDriveMap.get(fetched.id);
+            if (!existing) return fetched;
+            const unchanged = existing.modifiedTime === fetched.modifiedTime;
+            return {
+              ...fetched,
+              isOffline: existing.isOffline,
+              contentHash:
+                fetched.md5Checksum
+                  ? `md5:${fetched.md5Checksum}`
+                  : unchanged && existing.contentHash?.startsWith('sha256:')
+                    ? existing.contentHash
+                    : fetched.contentHash,
+            };
+          });
+
+          return [...mergedDrive, ...nonDriveFiles];
+        });
+
+        if (fetchedFolders !== null) {
+          setFolders(fetchedFolders);
+        }
+        setSharedDrives(drives);
+
+        setDriveTruncated(isTruncated);
+        setSyncStats({
+          status: 'Synced',
+          lastSyncedAt: new Date().toLocaleTimeString(),
+        });
+        showDriveToast(
+          `Synced ${fetchedFiles.length} file(s)${fetchedFolders ? ` and ${fetchedFolders.length} folder(s)` : ''} from Google Drive.`
+        );
+      } catch (err: any) {
+        console.warn('Sync failed:', err);
+        const msg = err?.message || 'Failed to sync Google Drive files';
+        setSyncStats(prev => ({ ...prev, status: 'Sync error' }));
+        showDriveToast(`Sync failed: ${msg}`);
+        if (
+          msg.includes('401') ||
+          msg.toLowerCase().includes('invalid') ||
+          msg.toLowerCase().includes('unauthorized') ||
+          msg.includes('origin_mismatch')
+        ) {
+          setAuthErrorMessage(msg);
+          setAuthErrorModalOpen(true);
+        }
+      } finally {
+        setIsGoogleLoading(false);
+      }
+    },
+    [driveCorpus, driveFileTypeFilter, googleAccessToken, sharedDriveId, showDriveToast]
+  );
+
+  useEffect(() => {
+    syncFnRef.current = handleSyncGoogleDrive;
+  }, [handleSyncGoogleDrive]);
+
+  // Listen to Firebase Auth state (reads latest sync handler via ref to prevent stale closures)
   useEffect(() => {
     const unsubscribe = initAuth(
       async (user, token) => {
@@ -121,8 +302,7 @@ export function useDriveApp() {
           photoURL: user.photoURL || '',
         });
         showDriveToast(`Linked as ${user.displayName || user.email || 'Google User'}`);
-        // Auto sync files after connection
-        handleSyncGoogleDrive(undefined, undefined, undefined, token);
+        syncFnRef.current(undefined, undefined, undefined, token);
       },
       () => {
         setIsGoogleConnected(false);
@@ -136,70 +316,6 @@ export function useDriveApp() {
     };
   }, [showDriveToast]);
 
-  // Sync Google Drive files
-  const handleSyncGoogleDrive = async (
-    fileType?: DriveFileTypeFilter,
-    corpus?: DriveCorpus,
-    driveId?: string,
-    overrideToken?: string
-  ) => {
-    const token = overrideToken || (await ensureValidToken()) || googleAccessToken || (await getAccessToken());
-    if (!token) {
-      showDriveToast('Please connect to Google Drive first.');
-      return;
-    }
-
-    setIsGoogleLoading(true);
-    setSyncStats(prev => ({ ...prev, status: 'Syncing...' }));
-
-    try {
-      const typeToFetch = fileType || driveFileTypeFilter;
-      const corpusToFetch = corpus || driveCorpus;
-      const sharedId = driveId !== undefined ? driveId : sharedDriveId;
-
-      const { files: fetchedFiles, isTruncated } = await fetchGoogleDriveData(token, {
-        fileType: typeToFetch,
-        corpus: corpusToFetch,
-        driveId: sharedId || undefined,
-        maxFiles: 200,
-      });
-
-      // Merge fetched Drive files with existing local files
-      setFiles(prev => {
-        const nonDriveFiles = prev.filter(f => !f.isGoogleDriveItem);
-        return [...fetchedFiles, ...nonDriveFiles];
-      });
-
-      setDriveTruncated(isTruncated);
-      setSyncStats({
-        status: 'Synced',
-        lastSyncedAt: new Date().toLocaleTimeString(),
-      });
-      showDriveToast(`Successfully synced ${fetchedFiles.length} files from Google Drive.`);
-
-      // Also refresh shared drives in background
-      listSharedDrives(token).then(drives => {
-        setSharedDrives(drives);
-      });
-    } catch (err: any) {
-      console.warn('Sync failed:', err);
-      const msg = err?.message || 'Failed to sync Google Drive files';
-      setSyncStats(prev => ({ ...prev, status: 'Sync error' }));
-      showDriveToast(`Sync failed: ${msg}`);
-      if (
-        msg.includes('401') ||
-        msg.includes('invalid') ||
-        msg.includes('unauthorized') ||
-        msg.includes('origin_mismatch')
-      ) {
-        setAuthErrorMessage(msg);
-        setAuthErrorModalOpen(true);
-      }
-    } finally {
-      setIsGoogleLoading(false);
-    }
-  };
-
   // Google Sign-In with Firebase
   const handleGoogleSignIn = async () => {
     setIsGoogleLoading(true);
@@ -208,7 +324,6 @@ export function useDriveApp() {
     try {
       const res = await googleSignIn();
       if (!res) {
-        // User dismissed
         setSyncStats(prev => ({ ...prev, status: 'Ready' }));
         return;
       }
@@ -222,7 +337,6 @@ export function useDriveApp() {
       });
       showDriveToast('Google Drive account linked successfully!');
 
-      // Immediate sync
       await handleSyncGoogleDrive(undefined, undefined, undefined, res.accessToken);
     } catch (err: any) {
       console.error('Google Sign-In Error:', err);
@@ -274,27 +388,41 @@ export function useDriveApp() {
       await googleSignOut();
       setIsGoogleConnected(false);
       setGoogleAccessToken(null);
+      setSharedDrives([]);
+      setSharedDriveId('');
+      setDriveTruncated(false);
       setUserProfile({ displayName: '', email: '', photoURL: '' });
+      setSyncStats({ status: 'Ready', lastSyncedAt: null });
+      setFiles(prev => prev.filter(f => !f.isGoogleDriveItem));
+      setFolders(prev => prev.filter(f => !f.isGoogleDriveFolder));
       showDriveToast('Signed out of Google Drive.');
     } catch (err) {
       console.warn('Sign out error:', err);
     }
   };
 
-  // Demo Drive for instant test
+  // Demo Drive (no external URLs, preserves local user uploads)
   const handleConnectDemoDrive = () => {
     setIsGoogleConnected(true);
+    setGoogleAccessToken(null);
     setUserProfile({
       displayName: 'Demo Workspace User',
-      email: 'demo.user@thevvforg.org',
-      photoURL: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100&auto=format&fit=crop&q=80',
+      email: 'demo.user@example.org',
+      photoURL: '',
     });
-    setFiles(INITIAL_DEMO_FILES);
-    setFolders(INITIAL_FOLDERS);
-    showDriveToast('Demo Google Drive connected with sample documents.');
+    setFiles(prev => {
+      const localOnly = prev.filter(f => !f.isGoogleDriveItem);
+      const demoIds = new Set(INITIAL_DEMO_FILES.map(f => f.id));
+      return [...INITIAL_DEMO_FILES, ...localOnly.filter(f => !demoIds.has(f.id))];
+    });
+    setFolders(prev => {
+      const existingIds = new Set(prev.map(f => f.id));
+      return [...prev, ...INITIAL_FOLDERS.filter(f => !existingIds.has(f.id))];
+    });
+    showDriveToast('Demo Drive connected with sample documents.');
   };
 
-  // File Operations
+  // File Operations (Move-only — no Delete)
   const handleUploadFile = (newFile: DriveFile) => {
     setFiles(prev => [newFile, ...prev]);
   };
@@ -309,84 +437,275 @@ export function useDriveApp() {
     showDriveToast(`"${file.name}" uploaded to Google Drive.`);
   };
 
-  const handleDeleteFile = async (id: string) => {
-    const file = files.find(f => f.id === id);
-    if (file?.isGoogleDriveItem && isGoogleConnected) {
-      const token = (await ensureValidToken()) || googleAccessToken || (await getAccessToken());
-      if (token) {
-        try {
-          await deleteFileFromDrive(token, id);
-        } catch (err) {
-          console.warn('Drive deletion error:', err);
-        }
+  /**
+   * Creates a real folder on Google Drive when signed in (using My Drive root or active Shared Drive),
+   * or a local demo folder when disconnected/in Demo mode.
+   */
+  const handleCreateFolder = async (name: string): Promise<FolderItem | null> => {
+    const trimmed = name.trim();
+    if (!trimmed) return null;
+
+    const token = googleAccessToken
+      ? (await ensureValidToken()) || googleAccessToken || (await getAccessToken())
+      : null;
+
+    if (token) {
+      try {
+        const parentId =
+          driveCorpus === 'drive' && sharedDriveId
+            ? sharedDriveId
+            : await getMyDriveRootId(token);
+        const created = await createGoogleDriveFolder(token, trimmed, parentId);
+        setFolders(prev => [...prev, created]);
+        showDriveToast(`Created Google Drive folder "${created.name}".`);
+        return created;
+      } catch (err: any) {
+        console.warn('Drive folder creation error:', err);
+        showDriveToast(`Could not create folder on Drive: ${err?.message || 'Drive API error'}`);
+        return null;
       }
     }
-    setFiles(prev => prev.filter(f => f.id !== id));
-    showDriveToast('File removed.');
+
+    // Demo / local-only folder
+    const localFolder: FolderItem = {
+      id: 'folder-' + Date.now(),
+      name: trimmed,
+      fileCount: 0,
+      isGoogleDriveFolder: false,
+    };
+    setFolders(prev => [...prev, localFolder]);
+    showDriveToast(`Folder "${localFolder.name}" created (Demo/local only).`);
+    return localFolder;
   };
 
-  const handleRemoveMultipleFiles = (ids: string[]) => {
-    const idSet = new Set(ids);
-    setFiles(prev => prev.filter(f => !idSet.has(f.id)));
-    showDriveToast(`Removed ${ids.length} file(s).`);
-  };
+  /**
+   * Moves files on Google Drive via PATCH addParents/removeParents (with supportsAllDrives=true),
+   * resolving the real My Drive root ID (or Shared Drive ID) when moving to Root.
+   */
+  const handleMoveFilesToFolder = async (
+    fileIds: string[],
+    targetFolderId: string | undefined
+  ) => {
+    if (fileIds.length === 0) return;
 
-  const handleCreateFolder = (newFolder: FolderItem) => {
-    setFolders(prev => [...prev, newFolder]);
-    showDriveToast(`Folder "${newFolder.name}" created.`);
-  };
-
-  const handleMoveFilesToFolder = (fileIds: string[], targetFolderId: string | undefined) => {
     const idSet = new Set(fileIds);
-    setFiles(prev =>
-      prev.map(f => {
-        if (idSet.has(f.id)) {
-          return {
-            ...f,
-            parents: targetFolderId ? [targetFolderId] : [],
-          };
+    const targets = files.filter(f => idSet.has(f.id));
+    const driveTargets = targets.filter(f => f.isGoogleDriveItem);
+
+    const token =
+      driveTargets.length > 0 && googleAccessToken
+        ? (await ensureValidToken()) || googleAccessToken || (await getAccessToken())
+        : null;
+
+    if (driveTargets.length > 0 && googleAccessToken && !token) {
+      showDriveToast('Sign in expired. Please reconnect Google Drive to move files.');
+      return;
+    }
+
+    if (token && driveTargets.length > 0) {
+      let resolvedParentId = targetFolderId;
+      if (!resolvedParentId) {
+        try {
+          resolvedParentId =
+            driveCorpus === 'drive' && sharedDriveId
+              ? sharedDriveId
+              : await getMyDriveRootId(token);
+        } catch (err: any) {
+          showDriveToast(`Could not resolve root folder ID: ${err?.message || 'Drive API error'}`);
+          return;
         }
-        return f;
-      })
+      }
+
+      const updatedParentsMap = new Map<string, string[]>();
+      let failCount = 0;
+
+      for (const file of driveTargets) {
+        try {
+          const result = await moveDriveFileToFolder(
+            token,
+            file.id,
+            resolvedParentId,
+            file.parents || []
+          );
+          updatedParentsMap.set(file.id, result.parents);
+        } catch (err: any) {
+          console.warn(`Move failed for ${file.name}:`, err);
+          failCount++;
+        }
+      }
+
+      const localTargetIds = new Set(targets.filter(f => !f.isGoogleDriveItem).map(f => f.id));
+      setFiles(prev =>
+        prev.map(f => {
+          const nextParents = updatedParentsMap.get(f.id);
+          if (nextParents) {
+            return { ...f, parents: nextParents };
+          }
+          if (localTargetIds.has(f.id)) {
+            return { ...f, parents: targetFolderId ? [targetFolderId] : [] };
+          }
+          return f;
+        })
+      );
+
+      const movedCount = updatedParentsMap.size + localTargetIds.size;
+      if (failCount > 0) {
+        showDriveToast(`Moved ${movedCount} file(s); ${failCount} failed on Google Drive.`);
+      } else {
+        showDriveToast(`Moved ${movedCount} file(s) on Google Drive.`);
+      }
+      return;
+    }
+
+    // Demo / local-only mode
+    setFiles(prev =>
+      prev.map(f =>
+        idSet.has(f.id) ? { ...f, parents: targetFolderId ? [targetFolderId] : [] } : f
+      )
     );
-    showDriveToast(`Moved ${fileIds.length} file(s).`);
+    showDriveToast(`Moved ${fileIds.length} file(s) (Demo/local mode).`);
   };
 
   const handleToggleStar = async (id: string) => {
     const target = files.find(f => f.id === id);
     if (!target) return;
-    const newStarred = !target.starred;
+    const prevStarred = target.starred;
+    const newStarred = !prevStarred;
 
     setFiles(prev =>
       prev.map(f => (f.id === id ? { ...f, starred: newStarred } : f))
     );
 
-    if (target.isGoogleDriveItem && isGoogleConnected) {
+    if (target.isGoogleDriveItem && googleAccessToken) {
       const token = (await ensureValidToken()) || googleAccessToken || (await getAccessToken());
-      if (token) {
-        toggleStarInDrive(token, id, newStarred).catch(err => {
-          console.warn('Failed to update star on Drive:', err);
-        });
+      if (!token) {
+        setFiles(prev =>
+          prev.map(f => (f.id === id ? { ...f, starred: prevStarred } : f))
+        );
+        showDriveToast('Sign in expired. Star change was reverted.');
+        return;
+      }
+      try {
+        await toggleStarInDrive(token, id, newStarred);
+      } catch (err: any) {
+        console.warn('Failed to update star on Drive:', err);
+        setFiles(prev =>
+          prev.map(f => (f.id === id ? { ...f, starred: prevStarred } : f))
+        );
+        showDriveToast(`Could not update star: ${err?.message || 'Drive API error'}`);
       }
     }
   };
 
-  const handleToggleOffline = (id: string) => {
-    setFiles(prev =>
-      prev.map(f => (f.id === id ? { ...f, isOffline: !f.isOffline } : f))
-    );
+  /**
+   * Real offline pinning: downloads file bytes (or exports Workspace docs) and saves them to IndexedDB.
+   * Only sets isOffline=true AFTER bytes are successfully stored.
+   */
+  const handleToggleOffline = async (id: string) => {
+    const target = files.find(f => f.id === id);
+    if (!target) return;
+
+    if (target.isOffline) {
+      await removeOfflineBlob(id);
+      setFiles(prev => prev.map(f => (f.id === id ? { ...f, isOffline: false } : f)));
+      showDriveToast(`Removed "${target.name}" from offline cache.`);
+      return;
+    }
+
+    if (target.isGoogleDriveItem && googleAccessToken) {
+      const token = (await ensureValidToken()) || googleAccessToken || (await getAccessToken());
+      if (!token) {
+        showDriveToast('Sign in expired. Reconnect to pin Drive files offline.');
+        return;
+      }
+      showDriveToast(`Caching "${target.name}" for offline access...`);
+      try {
+        const { bytes, contentType } = await downloadDriveFileBytes(token, target.id, target.mimeType);
+        const blob = new Blob([bytes], { type: contentType });
+        await saveOfflineBlob(target.id, blob);
+        const shaHex = await computeSha256Hex(bytes);
+        setFiles(prev =>
+          prev.map(f =>
+            f.id === id
+              ? {
+                  ...f,
+                  isOffline: true,
+                  contentHash: f.md5Checksum ? f.contentHash : `sha256:${shaHex}`,
+                }
+              : f
+          )
+        );
+        showDriveToast(`"${target.name}" saved offline in IndexedDB.`);
+      } catch (err: any) {
+        console.warn('Offline pin failed:', err);
+        showDriveToast(`Could not cache "${target.name}": ${err?.message || 'Download failed'}`);
+      }
+      return;
+    }
+
+    // Check if bytes were already cached locally
+    const existingBlob = await getOfflineBlob(id);
+    if (existingBlob) {
+      setFiles(prev => prev.map(f => (f.id === id ? { ...f, isOffline: true } : f)));
+      showDriveToast(`"${target.name}" marked offline (cached bytes found).`);
+      return;
+    }
+
+    showDriveToast(`Cannot pin "${target.name}": no real file bytes available (connect Google Drive).`);
   };
 
-  const handleVerifyHashes = async (_fileIds: string[]) => {
+  /**
+   * Refreshes duplicate checksums using Drive's native md5Checksum (no full download needed),
+   * and hashes any locally cached offline blobs with SHA-256 as fallback.
+   */
+  const handleVerifyHashes = async (fileIds: string[]) => {
+    if (fileIds.length === 0) return;
     setVerifyBusy(true);
-    await new Promise(r => setTimeout(r, 600));
-    setVerifyBusy(false);
-    showDriveToast('File integrity verified.');
+    try {
+      const token = googleAccessToken
+        ? (await ensureValidToken()) || googleAccessToken || (await getAccessToken())
+        : null;
+
+      if (token) {
+        await handleSyncGoogleDrive();
+        return;
+      }
+
+      // Offline/local fallback: hash cached blobs with SHA-256
+      const idSet = new Set(fileIds);
+      const targets = files.filter(f => idSet.has(f.id));
+      const hashed = new Map<string, string>();
+      let missing = 0;
+
+      for (const file of targets) {
+        if (file.md5Checksum || file.contentHash?.startsWith('md5:') || file.contentHash?.startsWith('sha256:')) {
+          continue;
+        }
+        const blob = await getOfflineBlob(file.id);
+        if (blob) {
+          const hex = await computeSha256Hex(await blob.arrayBuffer());
+          hashed.set(file.id, `sha256:${hex}`);
+        } else {
+          missing++;
+        }
+      }
+
+      if (hashed.size > 0) {
+        setFiles(prev =>
+          prev.map(f => (hashed.has(f.id) ? { ...f, contentHash: hashed.get(f.id)! } : f))
+        );
+        showDriveToast(`Verified ${hashed.size} cached file(s) with SHA-256.`);
+      } else if (missing > 0) {
+        showDriveToast('Connect Google Drive to fetch MD5 checksums automatically.');
+      }
+    } finally {
+      setVerifyBusy(false);
+    }
   };
 
   const handleAddVaultFile = (newFile: VaultFile) => {
     setVaultFiles(prev => [newFile, ...prev]);
-    showDriveToast(`Saved note "${newFile.name}" to Vault.`);
+    showDriveToast(`Encrypted and saved "${newFile.name}" to Vault.`);
   };
 
   const handleDeleteVaultFile = (id: string) => {
@@ -398,10 +717,13 @@ export function useDriveApp() {
     return `${corpus}:${driveId || 'default'}`;
   };
 
+  const cachedOfflineCount = files.filter(f => f.isOffline).length;
+
   return {
     files,
     folders,
     vaultFiles,
+    cachedOfflineCount,
     isGoogleConnected,
     isGoogleLoading,
     googleAccessToken,
@@ -423,8 +745,8 @@ export function useDriveApp() {
     syncStats,
     previewFile,
     setPreviewFile,
-    searchMoveTargetFile,
-    setSearchMoveTargetFile,
+    moveTargetFiles,
+    setMoveTargetFiles,
     verifyBusy,
     userProfile,
     showDriveToast,
@@ -435,8 +757,6 @@ export function useDriveApp() {
     handleGsiSignIn,
     handleGoogleSignOut,
     handleSyncGoogleDrive,
-    handleDeleteFile,
-    handleRemoveMultipleFiles,
     handleCreateFolder,
     handleMoveFilesToFolder,
     handleToggleStar,

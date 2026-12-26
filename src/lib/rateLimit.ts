@@ -4,8 +4,21 @@ export function isRateLimitStatus(status: number): boolean {
   return status === 429 || status === 403;
 }
 
-export async function sleep(ms: number): Promise<void> {
-  return new Promise((r) => setTimeout(r, ms));
+export async function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    throw new DOMException('The operation was aborted.', 'AbortError');
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DOMException('The operation was aborted.', 'AbortError'));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 export type BackoffOpts = {
@@ -36,12 +49,14 @@ export async function fetchWithBackoff(
 
     let attemptInit = init;
     let timeoutId: ReturnType<typeof setTimeout> | undefined;
+    let parentAbortHandler: (() => void) | undefined;
     if (opts.timeoutMs && opts.timeoutMs > 0) {
       const ctrl = new AbortController();
       const parent = init?.signal;
       if (parent) {
         if (parent.aborted) throw new DOMException('The operation was aborted.', 'AbortError');
-        parent.addEventListener('abort', () => ctrl.abort(), { once: true });
+        parentAbortHandler = () => ctrl.abort();
+        parent.addEventListener('abort', parentAbortHandler, { once: true });
       }
       timeoutId = setTimeout(() => ctrl.abort(), opts.timeoutMs);
       attemptInit = { ...init, signal: ctrl.signal };
@@ -65,7 +80,7 @@ export async function fetchWithBackoff(
       console.warn(
         `[rateLimit] ${opts.label || 'Drive API'} ${res.status}, retry ${attempt + 1}/${maxRetries} in ${waitMs}ms`
       );
-      await sleep(waitMs);
+      await sleep(waitMs, init?.signal ?? undefined);
     } catch (err: any) {
       if (init?.signal?.aborted || err?.name === 'AbortError') {
         throw err;
@@ -80,9 +95,12 @@ export async function fetchWithBackoff(
       console.warn(
         `[rateLimit] ${opts.label || 'Fetch'} transient network error (${err?.message || err}), retry ${attempt + 1}/${maxRetries} in ${waitMs}ms`
       );
-      await sleep(waitMs);
+      await sleep(waitMs, init?.signal ?? undefined);
     } finally {
       if (timeoutId) clearTimeout(timeoutId);
+      if (parentAbortHandler && init?.signal) {
+        init.signal.removeEventListener('abort', parentAbortHandler);
+      }
     }
   }
   return last!;
