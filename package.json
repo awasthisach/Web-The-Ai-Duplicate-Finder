@@ -12,18 +12,17 @@
     "lint": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:idb": "vitest run src/lib/__tests__/contentIndex.integration.test.ts",
+    "test:idb": "vitest run src/lib/__tests__/offlineAndDb.test.ts",
     "check:bundle": "node scripts/check-bundle-size.mjs",
-    "format:check": "node -e \"console.log('Prettier not required in CI; run npx prettier --write src if desired')\""
+    "prepare": "git config core.hooksPath .githooks || true"
   },
   "dependencies": {
     "@tailwindcss/vite": "4.3.3",
     "@vitejs/plugin-react": "5.2.0",
-    "firebase": "12.19.0",
+    "firebase": "^13.5.1",
     "lucide-react": "0.546.0",
     "react": "19.3.0",
-    "react-dom": "19.3.0",
-    "vite": "6.4.3"
+    "react-dom": "19.3.0"
   },
   "devDependencies": {
     "@types/node": "22.20.4",
@@ -33,6 +32,7 @@
     "fake-indexeddb": "6.0.0",
     "tailwindcss": "4.3.3",
     "typescript": "5.8.3",
+    "vite": "6.4.6",
     "vite-plugin-pwa": "1.3.0",
     "vitest": "5.0.1"
   }

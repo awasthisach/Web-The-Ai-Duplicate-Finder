@@ -9,10 +9,11 @@ export interface SearchResult {
 
 export function tokenize(text: string): string[] {
   return text
+    .normalize('NFC')
     .toLowerCase()
-    .replace(/[^\w\s\.\-]/g, ' ')
+    .replace(/[^\p{L}\p{N}\p{M}\s.\-]/gu, ' ')
     .split(/\s+/)
-    .filter(t => t.length > 0);
+    .filter(t => t.length > 0 && !/^[.\-]+$/.test(t));
 }
 
 /**
@@ -26,10 +27,10 @@ export function scoreFileByKeyword(file: DriveFile, queryTokens: string[]): { sc
   let totalScore = 0;
   const matchedFields: string[] = [];
 
-  const lowerName = (file.name || '').toLowerCase();
-  const lowerDesc = (file.description || file.semanticSummary || '').toLowerCase();
-  const lowerCat = (file.category || '').toLowerCase();
-  const tagsStr = (file.tags || []).join(' ').toLowerCase();
+  const lowerName = (file.name || '').normalize('NFC').toLowerCase();
+  const lowerDesc = (file.description || file.semanticSummary || '').normalize('NFC').toLowerCase();
+  const lowerCat = (file.category || '').normalize('NFC').toLowerCase();
+  const tagsStr = (file.tags || []).join(' ').normalize('NFC').toLowerCase();
 
   for (const token of queryTokens) {
     let tokenScore = 0;
@@ -85,6 +86,7 @@ export function searchFilesByKeyword(files: DriveFile[], query: string): DriveFi
   if (!q) return files;
 
   const tokens = tokenize(q);
+  if (tokens.length === 0) return [];
   const scored = files
     .map(file => {
       const { score } = scoreFileByKeyword(file, tokens);
@@ -119,6 +121,7 @@ export function runSemanticSearch(
   }
 
   const tokens = tokenize(cleanQuery);
+  if (tokens.length === 0) return [];
   const results: SearchResult[] = [];
 
   for (const file of targetFiles) {

@@ -114,10 +114,3 @@ export class BackendEmbeddingProvider implements EmbeddingProvider {
     return data.embeddings;
   }
 }
-
-/** Factory used by future indexing/search wiring (Phase 4). */
-export function createEmbeddingProvider(
-  getIdToken: () => Promise<string | null>
-): EmbeddingProvider {
-  return new BackendEmbeddingProvider(getIdToken);
-}

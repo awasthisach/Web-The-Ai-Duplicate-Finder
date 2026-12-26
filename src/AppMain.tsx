@@ -16,7 +16,8 @@ import { Login } from './components/Login';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { MoveToFolderModal } from './components/MoveToFolderModal';
 import { AuthErrorModal } from './components/AuthErrorModal';
-import { useDriveApp } from './hooks/useDriveApp';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { useDriveApp, SYNC_MAX_FILES } from './hooks/useDriveApp';
 import { downloadDiagnostics } from './lib/diagnostics';
 import { searchFilesByKeyword } from './lib/searchEngine';
 
@@ -48,19 +49,18 @@ const TabLoadingFallback = () => (
 
 export default function App() {
   const {
-    files, folders, vaultFiles,
+    files, folders, vaultFiles, cachedOfflineCount,
     isGoogleConnected, isGoogleLoading, googleAccessToken,
     driveFileTypeFilter, setDriveFileTypeFilter, driveCorpus, setDriveCorpus,
     sharedDriveId, setSharedDriveId, sharedDrives,
     driveTruncated, driveNotification, setDriveNotification,
     authErrorModalOpen, setAuthErrorModalOpen, authErrorMessage,
     activeTab, setActiveTab, syncStats, previewFile, setPreviewFile,
-    searchMoveTargetFile, setSearchMoveTargetFile, verifyBusy, userProfile,
+    moveTargetFiles, setMoveTargetFiles, verifyBusy, userProfile,
     showDriveToast,
     handleUploadFile, handleUploadToDrive, handleConnectDemoDrive,
     handleGoogleSignIn, handleGsiSignIn, handleGoogleSignOut, handleSyncGoogleDrive,
-    handleDeleteFile, handleRemoveMultipleFiles, handleCreateFolder,
-    handleMoveFilesToFolder, handleToggleStar, handleToggleOffline,
+    handleCreateFolder, handleMoveFilesToFolder, handleToggleStar, handleToggleOffline,
     handleVerifyHashes, handleAddVaultFile, handleDeleteVaultFile,
     makeCorpusKey, ensureValidToken, getAccessToken,
   } = useDriveApp();
@@ -73,7 +73,13 @@ export default function App() {
     return searchFilesByKeyword(files, searchQuery).length;
   }, [files, searchQuery]);
 
+  const activePreviewFile = useMemo(() => {
+    if (!previewFile) return null;
+    return files.find(f => f.id === previewFile.id) || previewFile;
+  }, [files, previewFile]);
+
   return (
+    <ErrorBoundary>
     <div className="min-h-screen bg-zinc-50 dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100">
       {/* Top Header */}
       <header className="sticky top-0 z-40 border-b border-zinc-200 dark:border-zinc-800 bg-white/95 dark:bg-zinc-900/95 backdrop-blur px-4 py-2.5">
@@ -86,10 +92,10 @@ export default function App() {
               </div>
               <div>
                 <h1 className="font-bold text-sm leading-tight text-zinc-900 dark:text-zinc-100">
-                  Google Drive Search
+                  Drive Semantic Search
                 </h1>
                 <p className="text-[10px] text-zinc-500 font-medium">
-                  Semantic & Metadata Sync
+                  Search, MD5 Duplicates &amp; Move
                 </p>
               </div>
             </div>
@@ -250,8 +256,6 @@ export default function App() {
             vaultFiles={vaultFiles}
             onUploadFile={handleUploadFile}
             onUploadToDrive={handleUploadToDrive}
-            onDeleteFile={handleDeleteFile}
-            onDeleteMultipleFiles={handleRemoveMultipleFiles}
             onMoveFilesToFolder={handleMoveFilesToFolder}
             onCreateFolder={handleCreateFolder}
             onToggleStar={handleToggleStar}
@@ -270,6 +274,7 @@ export default function App() {
               handleSyncGoogleDrive(t);
             }}
             driveTruncated={driveTruncated}
+            syncCap={SYNC_MAX_FILES}
             driveCorpus={driveCorpus}
             sharedDriveId={sharedDriveId}
             sharedDrives={sharedDrives}
@@ -295,7 +300,7 @@ export default function App() {
               files={files}
               folders={folders}
               onSelectFile={setPreviewFile}
-              onMoveFile={f => setSearchMoveTargetFile(f)}
+              onMoveFile={f => setMoveTargetFiles([f])}
               onToggleStar={handleToggleStar}
               onToggleOffline={handleToggleOffline}
               accessToken={googleAccessToken}
@@ -305,12 +310,12 @@ export default function App() {
           </React.Suspense>
         )}
 
-        {/* Tab 3: Duplicate Finder */}
+        {/* Tab 3: Duplicate Finder (Move-only) */}
         {activeTab === 'duplicates' && (
           <React.Suspense fallback={<TabLoadingFallback />}>
             <DuplicateFinder
               files={files}
-              onRemoveFiles={handleRemoveMultipleFiles}
+              onMoveFiles={filesToMove => setMoveTargetFiles(filesToMove)}
               onVerifyHashes={handleVerifyHashes}
               verifyBusy={verifyBusy}
             />
@@ -353,7 +358,7 @@ export default function App() {
         )}
       </main>
 
-      <OfflineIndicator />
+      <OfflineIndicator cachedCount={cachedOfflineCount} />
 
       {/* Live Toast / Notifications */}
       {driveNotification && (
@@ -391,35 +396,36 @@ export default function App() {
       />
 
       {/* File Preview Modal */}
-      {previewFile && (
+      {activePreviewFile && (
         <React.Suspense fallback={null}>
           <FilePreviewModal
-            file={previewFile}
+            file={activePreviewFile}
             onClose={() => setPreviewFile(null)}
-            onToggleOffline={() => handleToggleOffline(previewFile.id)}
+            onToggleOffline={() => handleToggleOffline(activePreviewFile.id)}
             onMove={() => {
-              setSearchMoveTargetFile(previewFile);
+              setMoveTargetFiles([activePreviewFile]);
               setPreviewFile(null);
             }}
           />
         </React.Suspense>
       )}
 
-      {/* Move to Folder Modal */}
-      {searchMoveTargetFile && (
+      {/* Shared Move to Folder Modal (Search, Duplicate Finder, Preview) */}
+      {moveTargetFiles.length > 0 && (
         <MoveToFolderModal
-          isOpen={Boolean(searchMoveTargetFile)}
-          onClose={() => setSearchMoveTargetFile(null)}
-          selectedFiles={[searchMoveTargetFile]}
+          isOpen={moveTargetFiles.length > 0}
+          onClose={() => setMoveTargetFiles([])}
+          selectedFiles={moveTargetFiles}
           folders={folders}
           allFiles={files}
-          onConfirmMove={folderId => {
-            handleMoveFilesToFolder([searchMoveTargetFile.id], folderId);
-            setSearchMoveTargetFile(null);
+          onConfirmMove={async folderId => {
+            await handleMoveFilesToFolder(moveTargetFiles.map(f => f.id), folderId);
+            setMoveTargetFiles([]);
           }}
           onCreateFolder={handleCreateFolder}
         />
       )}
     </div>
+    </ErrorBoundary>
   );
 }

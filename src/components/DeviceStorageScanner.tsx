@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import {
   Smartphone, HardDrive, FolderSearch, Trash2, Cloud, Lock, Copy, AlertTriangle,
   CheckCircle2, Search, Filter, CheckSquare, Square, ArrowRightLeft, UploadCloud,
@@ -10,6 +10,7 @@ import {
 } from '../types';
 import { INITIAL_PHONE_STATS, INITIAL_SD_STATS, MOCK_DEVICE_FILES } from '../lib/deviceStorageMock';
 import { formatBytes } from '../lib/driveApi';
+import { mapMimeTypeToCategory } from '../lib/googleDriveService';
 
 interface DeviceStorageScannerProps {
   onImportToDrive: (file: DriveFile) => void;
@@ -35,9 +36,20 @@ export const DeviceStorageScanner: React.FC<DeviceStorageScannerProps> = ({
   const phoneFolderInputRef = useRef<HTMLInputElement>(null);
   const sdFolderInputRef = useRef<HTMLInputElement>(null);
 
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scanTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      if (scanTimerRef.current) clearInterval(scanTimerRef.current);
+    };
+  }, []);
+
   const showToast = (msg: string) => {
     setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 3500);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToastMessage(null), 3500);
   };
 
   const filteredFiles = useMemo(() => {
@@ -77,11 +89,7 @@ export const DeviceStorageScanner: React.FC<DeviceStorageScannerProps> = ({
     const newFiles: DeviceStorageFile[] = [];
     for (let i = 0; i < fileList.length; i++) {
       const f = fileList[i];
-      let cat: FileCategory = 'other';
-      if (f.type.startsWith('image/')) cat = 'image';
-      else if (f.type.startsWith('video/')) cat = 'video';
-      else if (f.type.includes('pdf') || f.name.match(/\.(pdf|doc|docx|txt)$/i)) cat = 'document';
-      else if (f.name.match(/\.(zip|rar|7z)$/i)) cat = 'archive';
+      const cat: FileCategory = mapMimeTypeToCategory(f.type || '', f.name);
       newFiles.push({
         id: `scanned-${source}-${Date.now()}-${i}`,
         name: f.name,
@@ -102,17 +110,6 @@ export const DeviceStorageScanner: React.FC<DeviceStorageScannerProps> = ({
     e.target.value = '';
   };
 
-  const handleDeleteFiles = (ids: string[]) => {
-    const idSet = new Set(ids);
-    setDeviceFiles(prev => prev.filter(f => !idSet.has(f.id)));
-    setSelectedFileIds(prev => {
-      const next = new Set(prev);
-      for (const id of ids) next.delete(id);
-      return next;
-    });
-    showToast(`Removed ${ids.length} items from scanner list (UI only — not device filesystem delete)`);
-  };
-
   const handleBackupToDrive = (filesToBackup: DeviceStorageFile[]) => {
     for (const f of filesToBackup) {
       onImportToDrive({
@@ -123,7 +120,7 @@ export const DeviceStorageScanner: React.FC<DeviceStorageScannerProps> = ({
         modifiedTime: f.lastModified,
         createdTime: new Date().toISOString(),
         category: f.category,
-        isOffline: true,
+        isOffline: false,
         isEncrypted: false,
         contentHash: `dev-${f.id}-${f.size}`,
         tags: [f.source, f.category, 'local-index'],
@@ -139,16 +136,20 @@ export const DeviceStorageScanner: React.FC<DeviceStorageScannerProps> = ({
   };
 
   const handleTriggerScan = () => {
+    if (scanTimerRef.current) clearInterval(scanTimerRef.current);
     setIsScanning(true);
     setScanProgress(0);
     let step = 0;
     const steps = ['Scanning media...', 'Checking duplicates...', 'Finalizing...'];
-    const t = setInterval(() => {
+    scanTimerRef.current = setInterval(() => {
       step++;
       setScanProgress(Math.min(100, Math.round((step / steps.length) * 100)));
       setScanCurrentItem(steps[step - 1] || 'Done');
       if (step >= steps.length) {
-        clearInterval(t);
+        if (scanTimerRef.current) {
+          clearInterval(scanTimerRef.current);
+          scanTimerRef.current = null;
+        }
         setIsScanning(false);
         showToast(`Scan complete: ${deviceFiles.length} mock/indexed files`);
       }
@@ -202,7 +203,6 @@ export const DeviceStorageScanner: React.FC<DeviceStorageScannerProps> = ({
           <span className="font-semibold">{selectedFiles.length} selected</span>
           <button type="button" className="px-2 py-1 rounded-lg border" onClick={() => handleBackupToDrive(selectedFiles)}>Index locally</button>
           <button type="button" className="px-2 py-1 rounded-lg border" onClick={() => handleEncryptToVault(selectedFiles)}>Encrypt to Vault</button>
-          <button type="button" className="px-2 py-1 rounded-lg border text-red-600" onClick={() => handleDeleteFiles(Array.from(selectedFileIds))}>Remove from list</button>
         </div>
       )}
 

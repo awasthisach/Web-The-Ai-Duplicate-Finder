@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from 'react';
-import { Search, Sparkles, Star, HardDrive, ExternalLink, Filter, FileText, ArrowRight, FolderInput } from 'lucide-react';
+import { Search, Sparkles, Star, HardDrive, ExternalLink, Filter, FileText, ArrowRight, FolderInput, X } from 'lucide-react';
 import { DriveFile, FolderItem } from '../types';
 import { runSemanticSearch } from '../lib/searchEngine';
 import { formatBytes } from '../lib/driveApi';
@@ -48,10 +48,21 @@ export const SemanticSearch: React.FC<SemanticSearchProps> = ({
             type="text"
             value={query}
             onChange={e => setQuery(e.target.value)}
-            placeholder="e.g. 'quarterly revenue spreadsheets' or 'presentation on machine learning'..."
-            className="w-full pl-10 pr-4 py-3 rounded-xl bg-white text-zinc-900 placeholder-zinc-400 text-sm font-medium shadow-inner focus:outline-none focus:ring-2 focus:ring-amber-400"
+            placeholder="e.g. 'quarterly revenue spreadsheets' or 'बजट रिपोर्ट'..."
+            className="w-full pl-10 pr-10 py-3 rounded-xl bg-white text-zinc-900 placeholder-zinc-400 text-sm font-medium shadow-inner focus:outline-none focus:ring-2 focus:ring-amber-400"
             autoFocus
           />
+          {query && (
+            <button
+              type="button"
+              onClick={() => setQuery('')}
+              className="absolute right-3 top-1/2 -translate-y-1/2 p-1 rounded-md text-zinc-400 hover:text-zinc-700"
+              title="Clear search"
+              aria-label="Clear search"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
         </div>
       </div>
 
@@ -59,7 +70,7 @@ export const SemanticSearch: React.FC<SemanticSearchProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
         <div className="flex items-center gap-1.5 overflow-x-auto py-1">
           <span className="text-zinc-500 font-semibold text-[11px] mr-1">Filter:</span>
-          {['all', 'document', 'spreadsheet', 'presentation', 'pdf', 'image', 'code'].map(cat => (
+          {['all', 'document', 'spreadsheet', 'presentation', 'pdf', 'image', 'video', 'audio', 'archive', 'code'].map(cat => (
             <button
               key={cat}
               type="button"
@@ -161,6 +172,17 @@ export const SemanticSearch: React.FC<SemanticSearchProps> = ({
                 >
                   <HardDrive className="w-3.5 h-3.5" />
                 </button>
+
+                {onMoveFile && (
+                  <button
+                    type="button"
+                    onClick={() => onMoveFile(file)}
+                    className="p-2 rounded-xl border border-zinc-200 dark:border-zinc-700 text-zinc-400 hover:text-indigo-600"
+                    title="Move to folder"
+                  >
+                    <FolderInput className="w-3.5 h-3.5" />
+                  </button>
+                )}
 
                 {file.webViewLink && (
                   <a

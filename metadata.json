@@ -1,6 +1,6 @@
 {
-  "name": "Drive Semantic Search Web",
-  "description": "Google Drive semantic search with neural embeddings, BM25 hybrid ranking, offline indexing, duplicate finder, and encrypted vault.",
+  "name": "Drive Semantic Search",
+  "description": "Local-first Google Drive search, MD5 duplicate organizer (Move-only), real IndexedDB offline pinning, and AES-GCM-256 encrypted vault.",
   "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "majorCapabilities": []
 }

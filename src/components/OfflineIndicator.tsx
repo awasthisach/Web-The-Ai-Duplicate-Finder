@@ -1,17 +1,23 @@
 import React, { useState, useEffect } from 'react';
 import { WifiOff, Wifi } from 'lucide-react';
 
-export const OfflineIndicator: React.FC = () => {
+interface OfflineIndicatorProps {
+  cachedCount?: number;
+}
+
+export const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({ cachedCount = 0 }) => {
   const [isOnline, setIsOnline] = useState(
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
   const [showReconnected, setShowReconnected] = useState(false);
 
   useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const handleOnline = () => {
       setIsOnline(true);
       setShowReconnected(true);
-      setTimeout(() => setShowReconnected(false), 3000);
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => setShowReconnected(false), 3000);
     };
     const handleOffline = () => {
       setIsOnline(false);
@@ -21,6 +27,7 @@ export const OfflineIndicator: React.FC = () => {
     window.addEventListener('offline', handleOffline);
 
     return () => {
+      if (timer) clearTimeout(timer);
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
     };
@@ -33,7 +40,11 @@ export const OfflineIndicator: React.FC = () => {
       {!isOnline ? (
         <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-amber-500 text-amber-950 font-bold text-xs shadow-lg">
           <WifiOff className="w-3.5 h-3.5" />
-          <span>Offline mode active (cached files available)</span>
+          <span>
+            {cachedCount > 0
+              ? `Offline mode active (${cachedCount} cached file(s) available)`
+              : 'Offline mode active (no cached files saved yet)'}
+          </span>
         </div>
       ) : (
         <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-emerald-600 text-white font-bold text-xs shadow-lg">

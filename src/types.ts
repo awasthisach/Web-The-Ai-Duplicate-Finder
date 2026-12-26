@@ -29,6 +29,7 @@ export interface DriveFile {
   isOffline: boolean;
   isEncrypted: boolean;
   contentHash: string;
+  md5Checksum?: string;
   tags: string[];
   semanticSummary: string;
   starred: boolean;
@@ -52,6 +53,7 @@ export interface FolderItem {
   color?: string;
   parentId?: string;
   fileCount?: number;
+  isGoogleDriveFolder?: boolean;
 }
 
 export interface VaultFile {
