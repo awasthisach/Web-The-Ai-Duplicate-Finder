@@ -380,4 +380,51 @@ describe('Polish & edge-case guards', () => {
     store.delete('drive_shared_id');
     expect(readSavedDriveCorpus()).toEqual({ corpus: 'user', sharedDriveId: '' });
   });
+
+  it('matches cross-lingual Hindi/English/Hinglish concepts and fuzzy stems locally', () => {
+    const files: DriveFile[] = [
+      makeFile({ id: 'sem-1', name: 'बेरोजगारी और नीति 2026.pdf', semanticSummary: 'रोजगार योजना' }),
+      makeFile({ id: 'sem-2', name: 'Wild Hemp Harvest Request.pdf', semanticSummary: 'Agriculture study' }),
+      makeFile({ id: 'sem-3', name: 'Unrelated Music.mp3', semanticSummary: 'Album notes' }),
+    ];
+
+    const empResults = runSemanticSearch('employment', files);
+    expect(empResults.map(r => r.file.id)).toContain('sem-1');
+    expect(empResults.find(r => r.file.id === 'sem-1')?.matchType).toBe('semantic');
+
+    const hempResults = runSemanticSearch('भांग', files);
+    expect(hempResults.map(r => r.file.id)).toContain('sem-2');
+    expect(hempResults.find(r => r.file.id === 'sem-2')?.matchType).toBe('semantic');
+
+    const fuzzyResults = runSemanticSearch('harves', files);
+    expect(fuzzyResults.map(r => r.file.id)).toContain('sem-2');
+    expect(fuzzyResults.find(r => r.file.id === 'sem-2')?.matchType).toBe('exact');
+  });
+
+  it('tags Google Drive shortcuts using shortcutDetails.targetMimeType', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          files: [
+            {
+              id: 'sc-1',
+              name: 'Project Charter HEMP.pdf',
+              mimeType: 'application/vnd.google-apps.shortcut',
+              shortcutDetails: {
+                targetId: 'real-1',
+                targetMimeType: 'application/pdf',
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const { files } = await fetchGoogleDriveData('tok');
+    expect(files[0].category).toBe('pdf');
+    expect(files[0].tags).toContain('shortcut');
+    expect(String(fetchMock.mock.calls[0][0])).toContain('shortcutDetails');
+  });
 });

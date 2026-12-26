@@ -185,7 +185,7 @@ export async function fetchGoogleDriveData(
   let isTruncated = false;
 
   const fields =
-    'nextPageToken, files(id, name, mimeType, size, md5Checksum, modifiedTime, createdTime, webViewLink, thumbnailLink, iconLink, description, parents, trashed, shared, starred, owners(displayName, emailAddress, photoLink))';
+    'nextPageToken, files(id, name, mimeType, size, md5Checksum, modifiedTime, createdTime, webViewLink, thumbnailLink, iconLink, description, parents, trashed, shared, starred, shortcutDetails(targetId,targetMimeType), owners(displayName, emailAddress, photoLink))';
 
   do {
     const params = new URLSearchParams();
@@ -227,7 +227,11 @@ export async function fetchGoogleDriveData(
       const item = rawFiles[idx];
       if (item.mimeType === 'application/vnd.google-apps.folder') continue;
 
-      const cat = mapMimeTypeToCategory(item.mimeType || '', item.name || '');
+      const isShortcut = item.mimeType === 'application/vnd.google-apps.shortcut';
+      const effectiveMime = isShortcut
+        ? item.shortcutDetails?.targetMimeType || item.mimeType
+        : item.mimeType || 'application/octet-stream';
+      const cat = mapMimeTypeToCategory(effectiveMime, item.name || '');
       const parsedSize = item.size ? parseInt(item.size, 10) : 0;
       const md5 = typeof item.md5Checksum === 'string' && item.md5Checksum ? item.md5Checksum : undefined;
 
@@ -243,10 +247,10 @@ export async function fetchGoogleDriveData(
         isEncrypted: false,
         md5Checksum: md5,
         contentHash: md5 ? `md5:${md5}` : '',
-        tags: [cat, 'drive', ...(item.shared ? ['shared'] : [])],
+        tags: [cat, 'drive', ...(item.shared ? ['shared'] : []), ...(isShortcut ? ['shortcut'] : [])],
         semanticSummary:
           item.description ||
-          `Google Drive file: ${item.name} (${cat}). Modified: ${item.modifiedTime ? new Date(item.modifiedTime).toLocaleDateString() : 'N/A'}`,
+          `Google Drive ${isShortcut ? 'shortcut' : 'file'}: ${item.name} (${cat}). Modified: ${item.modifiedTime ? new Date(item.modifiedTime).toLocaleDateString() : 'N/A'}`,
         starred: Boolean(item.starred),
         webViewLink: item.webViewLink,
         thumbnailLink: item.thumbnailLink,

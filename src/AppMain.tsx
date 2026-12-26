@@ -101,7 +101,7 @@ export default function App() {
                   Drive Semantic Search
                 </h1>
                 <p className="text-[10px] text-zinc-500 font-medium">
-                  Search, MD5 Duplicates &amp; Move
+                  Semantic Search &amp; Duplicate Organizer
                 </p>
               </div>
             </div>
@@ -184,7 +184,7 @@ export default function App() {
                 }`}
               >
                 {id === 'dashboard' ? 'Files & Dashboard' :
-                 id === 'search' ? 'Smart Search' :
+                 id === 'search' ? 'Semantic Search' :
                  id === 'duplicates' ? 'Duplicate Organizer' :
                  id === 'vault' ? 'Encrypted Vault' :
                  id === 'storage_scanner' ? 'Device Storage' :
