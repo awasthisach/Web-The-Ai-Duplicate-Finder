@@ -5,6 +5,7 @@
 
 A local-first, privacy-focused client-side web app for **Google Drive** featuring Unicode/Devanagari-aware keyword & metadata search, **real Google Drive Move & folder management (no Delete)**, **MD5-verified duplicate organization**, real **IndexedDB offline file pinning**, and a **PBKDF2 + AES-GCM 256-bit Privacy Vault**.
 
+**Live App:** [https://awasthisach.github.io/Web-The-Ai-Duplicate-Finder/](https://awasthisach.github.io/Web-The-Ai-Duplicate-Finder/)  
 **Repository:** [https://github.com/awasthisach/Web-The-Ai-Duplicate-Finder](https://github.com/awasthisach/Web-The-Ai-Duplicate-Finder)
 
 ---
@@ -19,14 +20,15 @@ A local-first, privacy-focused client-side web app for **Google Drive** featurin
 - **Pagination**: Syncs up to 5,000 files per run with clear truncation warning when capped.
 - **Resilient API Calls**: `fetchWithBackoff` handles `429`/`403` rate limits and transient network failures with exponential backoff, jitter, `Retry-After`, and abortable sleep.
 
-### 2. Duplicate Organizer (MD5 Checksum + Move Only)
-- **Native Drive MD5**: Requests `md5Checksum` from Drive metadata (no full download required for binary files).
-- **Safe Move Lock**: **Move selected to folder** unlocks only when files share a confirmed `md5Checksum` (or locally computed `sha256:` hash).
-- **Workspace Native Separation**: Google Docs, Sheets, and Slides do not expose `md5Checksum` on Drive and are clearly separated as unconfirmed candidates.
+### 2. Duplicate Organizer (MD5 / SHA-256 + Safe Move-Only)
+- **Native Drive MD5 & On-Demand SHA-256**: Requests `md5Checksum` from Drive metadata (no download needed for binary files), plus **Verify SHA-256** on candidate groups.
+- **All Copies Selectable for Safe Move**: Because moving is reversible and non-destructive, both verified and candidate copies can be selected individually, per group, or in bulk and moved to a review folder.
+- **Shortcuts & Workspace Files**: Detects `shortcutDetails` and labels shortcuts/Google Docs clearly instead of showing misleading `0 B`.
 
-### 3. Unicode / Devanagari Search
+### 3. Semantic & Cross-Lingual Search (Hindi · Hinglish · English)
 - **Script-Safe Tokenization**: Uses NFC normalization and Unicode property classes (`\p{L}\p{M}\p{N}`) so Hindi/Devanagari letters and combining marks (matras) match reliably.
-- **Ranked Metadata Scoring**: Scores filename, tags, category, description/summary, and starred status. Empty or punctuation-only queries return no false-positive matches.
+- **Local Concept Expansion & Fuzzy Matching**: Expands Hindi/Hinglish/English concepts (e.g., `"employment"` ↔ `"बेरोजगारी"`, `"hemp"` ↔ `"भांग"`) plus prefix/stem matching — 100% locally in the browser with `exact` / `semantic` / `fuzzy` badges.
+- **Empty & Punctuation Guards**: Empty or punctuation-only queries never produce false-positive matches.
 
 ### 4. Real Offline Pinning (IndexedDB)
 - Pinning downloads actual file bytes (`?alt=media`) or exports Google Docs/Sheets/Slides (`/export`) and stores them in IndexedDB (`DriveSemanticOfflineDB`).
