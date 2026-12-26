@@ -679,8 +679,8 @@ export function useDriveApp() {
   };
 
   /**
-   * Refreshes duplicate checksums using Drive's native md5Checksum (no full download needed),
-   * and hashes any locally cached offline blobs with SHA-256 as fallback.
+   * Computes real SHA-256 checksums for candidate files by downloading/exporting bytes
+   * (or reading cached offline blobs). Skips Google Drive shortcuts (no bytes).
    */
   const handleVerifyHashes = async (fileIds: string[]) => {
     if (fileIds.length === 0) return;
@@ -690,27 +690,39 @@ export function useDriveApp() {
         ? (await ensureValidToken()) || googleAccessToken || (await getAccessToken())
         : null;
 
-      if (token) {
-        await handleSyncGoogleDrive();
-        return;
-      }
-
-      // Offline/local fallback: hash cached blobs with SHA-256
       const idSet = new Set(fileIds);
       const targets = files.filter(f => idSet.has(f.id));
       const hashed = new Map<string, string>();
-      let missing = 0;
+      let skippedShortcuts = 0;
+      let failed = 0;
 
       for (const file of targets) {
         if (file.md5Checksum || file.contentHash?.startsWith('md5:') || file.contentHash?.startsWith('sha256:')) {
           continue;
         }
-        const blob = await getOfflineBlob(file.id);
-        if (blob) {
-          const hex = await computeSha256Hex(await blob.arrayBuffer());
-          hashed.set(file.id, `sha256:${hex}`);
-        } else {
-          missing++;
+        if (file.mimeType === 'application/vnd.google-apps.shortcut') {
+          skippedShortcuts++;
+          continue;
+        }
+
+        try {
+          const cachedBlob = await getOfflineBlob(file.id);
+          if (cachedBlob) {
+            const hex = await computeSha256Hex(await cachedBlob.arrayBuffer());
+            hashed.set(file.id, `sha256:${hex}`);
+            continue;
+          }
+
+          if (file.isGoogleDriveItem && token) {
+            const { bytes } = await downloadDriveFileBytes(token, file.id, file.mimeType);
+            const hex = await computeSha256Hex(bytes);
+            hashed.set(file.id, `sha256:${hex}`);
+          } else {
+            failed++;
+          }
+        } catch (err) {
+          console.warn(`SHA-256 verify failed for ${file.name}:`, err);
+          failed++;
         }
       }
 
@@ -718,9 +730,17 @@ export function useDriveApp() {
         setFiles(prev =>
           prev.map(f => (hashed.has(f.id) ? { ...f, contentHash: hashed.get(f.id)! } : f))
         );
-        showDriveToast(`Verified ${hashed.size} cached file(s) with SHA-256.`);
-      } else if (missing > 0) {
-        showDriveToast('Connect Google Drive to fetch MD5 checksums automatically.');
+        showDriveToast(
+          `SHA-256 verified for ${hashed.size} file(s)${skippedShortcuts ? ` (${skippedShortcuts} shortcut(s) skipped)` : ''}${failed ? `, ${failed} failed` : ''}.`
+        );
+      } else if (skippedShortcuts > 0 && failed === 0) {
+        showDriveToast('Drive shortcuts have no file bytes to hash — you can still select and move them.');
+      } else if (!token && failed > 0) {
+        showDriveToast('Connect Google Drive to verify file checksums.');
+      } else if (failed > 0) {
+        showDriveToast(`Could not verify ${failed} file(s). You can still select and move them for review.`);
+      } else {
+        showDriveToast('Selected files are already checksum-verified.');
       }
     } finally {
       setVerifyBusy(false);

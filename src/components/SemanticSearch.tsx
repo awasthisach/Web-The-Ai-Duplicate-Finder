@@ -30,12 +30,17 @@ export const SemanticSearch: React.FC<SemanticSearchProps> = ({
     <div className="space-y-6">
       {/* Search Header */}
       <div className="rounded-2xl p-5 bg-gradient-to-r from-blue-600 via-indigo-600 to-violet-600 text-white shadow-lg space-y-4">
-        <div className="flex items-center gap-2">
-          <Sparkles className="w-5 h-5 text-amber-300" />
-          <h2 className="text-base font-bold">Smart Search (Unicode &amp; Metadata)</h2>
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <div className="flex items-center gap-2">
+            <Sparkles className="w-5 h-5 text-amber-300" />
+            <h2 className="text-base font-bold">Semantic &amp; Cross-Lingual Search</h2>
+          </div>
+          <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-white/15 border border-white/25">
+            Hindi · Hinglish · English
+          </span>
         </div>
         <p className="text-xs text-blue-100 max-w-2xl">
-          Search your synced Google Drive and local files by filename, tags, category, or description — with full Hindi/Devanagari and English support.
+          Find Drive files by meaning, concept, or keyword — 100% locally in your browser (e.g. searching &ldquo;employment&rdquo; finds &ldquo;बेरोजगारी&rdquo;, &ldquo;hemp&rdquo; finds &ldquo;भांग&rdquo;).
         </p>
         <div className="relative">
           <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-400" />
@@ -93,7 +98,7 @@ export const SemanticSearch: React.FC<SemanticSearchProps> = ({
             <p className="text-[11px] text-zinc-400 mt-1">Try other keywords (English or देवनागरी) or reset the category filter.</p>
           </div>
         ) : (
-          searchResults.map(({ file, score, matchedFields, matchSnippet }) => (
+          searchResults.map(({ file, score, matchedFields, matchSnippet, matchType }) => (
             <div
               key={file.id}
               className="p-3.5 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:border-blue-400 dark:hover:border-blue-500 transition shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3"
@@ -110,9 +115,17 @@ export const SemanticSearch: React.FC<SemanticSearchProps> = ({
                     <h3 className="text-xs font-bold truncate text-zinc-900 dark:text-zinc-100">
                       {file.name}
                     </h3>
-                    {score > 1 && (
-                      <span className="text-[10px] px-2 py-0.5 rounded-md bg-blue-100 dark:bg-blue-950/80 text-blue-700 dark:text-blue-300 font-semibold">
-                        Score: {Math.round(score)}
+                    {matchType && (
+                      <span
+                        className={`text-[10px] px-2 py-0.5 rounded-md font-semibold capitalize ${
+                          matchType === 'semantic'
+                            ? 'bg-violet-100 dark:bg-violet-950/70 text-violet-700 dark:text-violet-300'
+                            : matchType === 'fuzzy'
+                              ? 'bg-amber-100 dark:bg-amber-950/70 text-amber-700 dark:text-amber-300'
+                              : 'bg-blue-100 dark:bg-blue-950/80 text-blue-700 dark:text-blue-300'
+                        }`}
+                      >
+                        {matchType} · {Math.round(score)}
                       </span>
                     )}
                     {file.isGoogleDriveItem && (
