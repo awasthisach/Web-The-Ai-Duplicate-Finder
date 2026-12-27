@@ -207,7 +207,7 @@ export function useDriveApp() {
       overrideToken?: string
     ) => {
       const token =
-        overrideToken || (await ensureValidToken()) || googleAccessToken || (await getAccessToken());
+        overrideToken || (await ensureValidToken());
       if (!token) {
         showDriveToast('Please connect to Google Drive first.');
         return;
@@ -402,8 +402,14 @@ export function useDriveApp() {
     try {
       const driveFileIds = files.filter(f => f.isGoogleDriveItem).map(f => f.id);
       await googleSignOut();
+      let cacheCleared = true;
       if (driveFileIds.length > 0) {
-        await removeOfflineBlobs(driveFileIds);
+        try {
+          await removeOfflineBlobs(driveFileIds);
+        } catch (cacheError) {
+          cacheCleared = false;
+          console.warn('Could not clear all cached Drive blobs on sign-out:', cacheError);
+        }
       }
       setIsGoogleConnected(false);
       setGoogleAccessToken(null);
@@ -419,7 +425,9 @@ export function useDriveApp() {
       setSyncStats({ status: 'Ready', lastSyncedAt: null });
       setFiles(prev => prev.filter(f => !f.isGoogleDriveItem));
       setFolders(prev => prev.filter(f => !f.isGoogleDriveFolder));
-      showDriveToast('Signed out of Google Drive and cleared cached Drive blobs.');
+      showDriveToast(cacheCleared
+        ? 'Signed out of Google Drive and cleared cached Drive blobs.'
+        : 'Signed out of Google Drive, but some cached blobs could not be cleared. Remove them manually from Offline Files.');
     } catch (err) {
       console.warn('Sign out error:', err);
     }
@@ -452,7 +460,7 @@ export function useDriveApp() {
   };
 
   const handleUploadToDrive = async (file: File) => {
-    const token = (await ensureValidToken()) || googleAccessToken || (await getAccessToken());
+    const token = await ensureValidToken();
     if (!token) {
       throw new Error('Not connected to Google Drive');
     }
@@ -470,7 +478,7 @@ export function useDriveApp() {
     if (!trimmed) return null;
 
     const token = googleAccessToken
-      ? (await ensureValidToken()) || googleAccessToken || (await getAccessToken())
+      ? await ensureValidToken()
       : null;
 
     if (token) {
