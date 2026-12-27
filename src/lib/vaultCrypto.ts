@@ -57,8 +57,8 @@ export interface EncryptedPayload {
 }
 
 export async function encryptVaultText(plaintext: string, passphrase: string): Promise<EncryptedPayload> {
-  if (!passphrase || passphrase.length < 4) {
-    throw new Error('Passphrase must be at least 4 characters.');
+  if (!passphrase || passphrase.length < 12) {
+    throw new Error('Passphrase must be at least 12 characters.');
   }
   if (typeof crypto === 'undefined' || !crypto.subtle) {
     throw new Error('Web Crypto API is unavailable in this browser context.');
