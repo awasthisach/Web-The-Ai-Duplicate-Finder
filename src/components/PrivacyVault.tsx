@@ -47,7 +47,7 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
         category: 'document',
         tags: ['vault', 'aes-gcm-256'],
         description: 'Encrypted with PBKDF2 + AES-GCM-256',
-        size: 0,
+        size: new TextEncoder().encode(noteContent).byteLength,
       };
       const payload = await encryptVaultText(encodeVaultNotePayload(noteContent, metadata), passphrase);
       const newVaultItem: VaultFile = {
@@ -57,7 +57,7 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
         encryptedData: payload.encryptedData,
         iv: payload.iv,
         salt: payload.salt,
-        size: new TextEncoder().encode(noteContent).byteLength,
+        size: 0,
         createdTime: new Date().toISOString(),
         category: 'document',
         tags: [],
