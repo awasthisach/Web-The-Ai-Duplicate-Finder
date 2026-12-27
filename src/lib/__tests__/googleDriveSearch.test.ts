@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { searchFilesByKeyword } from '../searchEngine';
-import { mapMimeTypeToCategory, fetchGoogleDriveData } from '../googleDriveService';
+import { mapMimeTypeToCategory, fetchGoogleDriveData, listSharedDrives } from '../googleDriveService';
 import { DriveFile } from '../../types';
 
 describe('searchFilesByKeyword', () => {
@@ -126,6 +126,29 @@ describe('fetchGoogleDriveData', () => {
     expect(files[0].isGoogleDriveItem).toBe(true);
     expect(isTruncated).toBe(false);
 
+    vi.unstubAllGlobals();
+  });
+});
+
+
+describe('listSharedDrives', () => {
+  it('loads all pages of Shared Drives', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        drives: [{ id: 'drive-1', name: 'First' }],
+        nextPageToken: 'page-2',
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        drives: [{ id: 'drive-2', name: 'Second' }],
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(listSharedDrives('mock-token')).resolves.toEqual([
+      { id: 'drive-1', name: 'First' },
+      { id: 'drive-2', name: 'Second' },
+    ]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(String(fetchMock.mock.calls[1][0])).toContain('pageToken=page-2');
     vi.unstubAllGlobals();
   });
 });
