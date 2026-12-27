@@ -19,12 +19,12 @@ Drive Semantic Search is a **client-side browser SPA / PWA** that:
 |-------|--------|
 | OAuth scope | `https://www.googleapis.com/auth/drive` (required so existing Drive files can be moved across folders/Shared Drives) |
 | Access token storage | **In-memory only** (never persisted in `sessionStorage` or `localStorage`). Revoked via POST form body on sign-out |
-| Vault threat model | Protects against casual device access when locked (passphrase never stored); **not** against active XSS on this origin |
+| Vault threat model | New notes require a 12-character minimum passphrase; older entries remain decryptable. Protects against casual device access when locked (passphrase never stored); **not** against active XSS on this origin |
 | Search | Local Unicode/Devanagari-aware keyword & metadata ranking (`src/lib/searchEngine.ts`); no server-side secrets |
-| Duplicate checks | Uses native Google Drive `md5Checksum` (and local `sha256:` for pinned bytes); Move unlocks only after checksum match |
+| Duplicate checks | Uses native Google Drive `md5Checksum` (and local `sha256:` for pinned bytes). The UI labels verified matches separately from candidates; both can be moved to a review folder because Move is non-destructive. Candidate status is not proof of a duplicate. |
 | File previews | Text previews render inside a sandboxed `<iframe sandbox="">` |
-| Automated security | GitHub CodeQL Code Scanning, Secret Scanning, Dependabot alerts, and CI production `npm audit --omit=dev --audit-level=high` |
-| Offline cache | Real bytes stored in browser IndexedDB (`DriveSemanticOfflineDB`); Drive blobs are cleared on sign-out |
+| API retries | Automatic retries are limited to safe `GET`/`HEAD`/`OPTIONS` methods; `403` is retried only for recognized Google rate-limit reasons (or an explicit `Retry-After` header). Mutating requests are not replayed. |\n| Automated security | GitHub CodeQL Code Scanning, Secret Scanning, Dependabot alerts, and CI production `npm audit --omit=dev --audit-level=high` |
+| Offline cache | Real bytes stored in browser IndexedDB (`DriveSemanticOfflineDB`); writes/deletes wait for transaction completion and storage failures are surfaced. Drive blobs are cleared on sign-out when storage permits. |
 
 ## Reporting a vulnerability
 
