@@ -135,6 +135,7 @@ export const DuplicateFinder: React.FC<DuplicateFinderProps> = ({
           <div className="text-left sm:text-right shrink-0">
             <p className="text-[10px] text-zinc-400 uppercase tracking-wider font-semibold">Potential duplicate size</p>
             <p className="text-base sm:text-xl font-bold text-emerald-400 font-mono">{formatBytes(totalReclaimable)}</p>
+            <p className="text-[10px] text-zinc-500 mt-0.5">Includes unverified candidates; estimate only.</p>
             <p className="text-[10px] text-zinc-500 mt-0.5">{confirmedGroupCount} verified · {duplicateGroups.length - confirmedGroupCount} candidate</p>
           </div>
         </div>
