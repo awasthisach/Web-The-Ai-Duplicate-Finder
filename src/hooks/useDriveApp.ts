@@ -526,7 +526,7 @@ export function useDriveApp() {
 
     const token =
       driveTargets.length > 0 && googleAccessToken
-        ? (await ensureValidToken()) || googleAccessToken || (await getAccessToken())
+        ? await ensureValidToken()
         : null;
 
     if (driveTargets.length > 0 && googleAccessToken && !token) {
@@ -609,7 +609,7 @@ export function useDriveApp() {
     );
 
     if (target.isGoogleDriveItem && googleAccessToken) {
-      const token = (await ensureValidToken()) || googleAccessToken || (await getAccessToken());
+      const token = await ensureValidToken();
       if (!token) {
         setFiles(prev =>
           prev.map(f => (f.id === id ? { ...f, starred: prevStarred } : f))
@@ -645,7 +645,7 @@ export function useDriveApp() {
     }
 
     if (target.isGoogleDriveItem && googleAccessToken) {
-      const token = (await ensureValidToken()) || googleAccessToken || (await getAccessToken());
+      const token = await ensureValidToken();
       if (!token) {
         showDriveToast('Sign in expired. Reconnect to pin Drive files offline.');
         return;
@@ -695,7 +695,7 @@ export function useDriveApp() {
     setVerifyBusy(true);
     try {
       const token = googleAccessToken
-        ? (await ensureValidToken()) || googleAccessToken || (await getAccessToken())
+        ? await ensureValidToken()
         : null;
 
       const idSet = new Set(fileIds);
