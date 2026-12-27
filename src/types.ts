@@ -58,6 +58,8 @@ export interface FolderItem {
 
 export interface VaultFile {
   id: string;
+  /** Version 2 stores the note body and identifying metadata in one encrypted payload. */
+  formatVersion?: 2;
   name: string;
   encryptedData: string;
   iv: string;
