@@ -21,7 +21,7 @@ Drive Semantic Search is a **client-side browser SPA / PWA** that:
 | Access token storage | **In-memory only** (never persisted in `sessionStorage` or `localStorage`). Revocation attempted via POST form body on sign-out; failures are surfaced |
 | Vault threat model | New notes require a 12-character minimum passphrase; older entries remain decryptable. Protects against casual device access when locked (passphrase never stored); **not** against active XSS on this origin |
 | Search | Local Unicode/Devanagari-aware keyword & metadata ranking (`src/lib/searchEngine.ts`); no server-side secrets |
-| Duplicate checks | Uses native Google Drive `md5Checksum` (and local `sha256:` for pinned bytes). The UI labels verified matches separately from candidates; both can be moved to a review folder because Move is non-destructive. Candidate status is not proof of a duplicate. |
+| Duplicate checks | Uses native Google Drive `md5Checksum` and locally computed `sha256:` hashes. Only checksum-confirmed groups can be moved; name/size candidates are blocked until matching SHA-256 hashes are verified. Moving changes Drive parents and may affect access; review the destination before confirming. |
 | File previews | Text previews render inside a sandboxed `<iframe sandbox="">` |
 | API retries | Automatic retries are limited to safe `GET`/`HEAD`/`OPTIONS` methods; `403` is retried only for recognized Google rate-limit reasons (or an explicit `Retry-After` header). Mutating requests are not replayed. |
 | Automated security | GitHub CodeQL Code Scanning, Secret Scanning, Dependabot alerts, and CI production `npm audit --omit=dev --audit-level=high` |
