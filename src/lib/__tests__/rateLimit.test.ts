@@ -2,9 +2,9 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { fetchWithBackoff, isRateLimitStatus } from '../rateLimit';
 
 describe('isRateLimitStatus', () => {
-  it('detects 429 and 403', () => {
+  it('classifies only 429 as a definite rate-limit status', () => {
     expect(isRateLimitStatus(429)).toBe(true);
-    expect(isRateLimitStatus(403)).toBe(true);
+    expect(isRateLimitStatus(403)).toBe(false);
     expect(isRateLimitStatus(401)).toBe(false);
     expect(isRateLimitStatus(200)).toBe(false);
   });
