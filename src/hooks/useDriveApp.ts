@@ -427,7 +427,7 @@ export function useDriveApp() {
       setFolders(prev => prev.filter(f => !f.isGoogleDriveFolder));
       showDriveToast(cacheCleared && signOutClean
         ? 'Signed out of Google Drive and cleared cached Drive blobs.'
-        : 'Signed out locally, but token revocation or cache cleanup was not confirmed. Reconnect later; some cached Drive blobs may remain in this browser's IndexedDB.');
+        : 'Signed out locally, but token revocation or cache cleanup was not confirmed. Reconnect later; some cached Drive blobs may remain in this browser IndexedDB.');
     } catch (err) {
       console.warn('Sign out error:', err);
     }
