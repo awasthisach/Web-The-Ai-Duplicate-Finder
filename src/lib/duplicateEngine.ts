@@ -69,6 +69,17 @@ export function findDuplicates(files: DriveFile[]): DuplicateGroup[] {
   });
 }
 
+/** Returns only file IDs from checksum-confirmed duplicate groups. */
+export function getMovableDuplicateFileIds(groups: DuplicateGroup[]): Set<string> {
+  return new Set(groups.filter(group => group.confirmed).flatMap(group => group.files.map(file => file.id)));
+}
+
 export function countWorkspaceNativeFiles(files: DriveFile[]): number {
-  return files.filter(f => isGoogleWorkspaceNative(f.mimeType || '') && !f.md5Checksum).length;
+  return files.filter(
+    file =>
+      isGoogleWorkspaceNative(file.mimeType || '') &&
+      !file.md5Checksum &&
+      !file.contentHash?.startsWith('md5:') &&
+      !file.contentHash?.startsWith('sha256:')
+  ).length;
 }
