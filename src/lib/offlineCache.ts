@@ -31,73 +31,69 @@ function openOfflineDB(): Promise<IDBDatabase> {
     };
     request.onerror = () => {
       dbPromise = null;
-      reject(request.error);
+      reject(request.error || new Error('Could not open offline cache'));
+    };
+    request.onblocked = () => {
+      dbPromise = null;
+      reject(new Error('Offline cache upgrade is blocked by another tab'));
     };
   });
   return dbPromise;
 }
 
+function runTransaction<T>(
+  db: IDBDatabase,
+  mode: IDBTransactionMode,
+  operation: (store: IDBObjectStore) => IDBRequest<T> | void
+): Promise<T | undefined> {
+  return new Promise((resolve, reject) => {
+    let tx: IDBTransaction;
+    let request: IDBRequest<T> | void;
+    let result: T | undefined;
+    try {
+      tx = db.transaction(STORE_NAME, mode);
+      request = operation(tx.objectStore(STORE_NAME));
+    } catch (error) {
+      reject(error);
+      return;
+    }
+
+    if (request) {
+      request.onsuccess = () => {
+        result = request!.result;
+      };
+      request.onerror = () => reject(request!.error || new Error('Offline cache request failed'));
+    }
+    tx.oncomplete = () => resolve(result);
+    tx.onerror = () => reject(tx.error || new Error('Offline cache transaction failed'));
+    tx.onabort = () => reject(tx.error || new Error('Offline cache transaction was aborted'));
+  });
+}
+
 export async function getOfflineBlob(fileId: string): Promise<Blob | null> {
-  try {
-    const db = await openOfflineDB();
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readonly');
-      const store = tx.objectStore(STORE_NAME);
-      const req = store.get(fileId);
-      req.onsuccess = () => resolve(req.result || null);
-      req.onerror = () => reject(req.error);
-    });
-  } catch {
-    return null;
-  }
+  const db = await openOfflineDB();
+  const result = await runTransaction<Blob>(db, 'readonly', store => store.get(fileId));
+  return result || null;
 }
 
 export async function saveOfflineBlob(fileId: string, blob: Blob): Promise<void> {
-  try {
-    const db = await openOfflineDB();
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      const store = tx.objectStore(STORE_NAME);
-      const req = store.put(blob, fileId);
-      req.onsuccess = () => resolve();
-      req.onerror = () => reject(req.error);
-    });
-  } catch (err) {
-    console.warn('Failed to save offline blob:', err);
-  }
+  const db = await openOfflineDB();
+  await runTransaction(db, 'readwrite', store => store.put(blob, fileId));
 }
 
 export async function removeOfflineBlob(fileId: string): Promise<void> {
-  try {
-    const db = await openOfflineDB();
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      const store = tx.objectStore(STORE_NAME);
-      const req = store.delete(fileId);
-      req.onsuccess = () => resolve();
-      req.onerror = () => reject(req.error);
-    });
-  } catch {
-    // Ignore
-  }
+  const db = await openOfflineDB();
+  await runTransaction(db, 'readwrite', store => store.delete(fileId));
 }
 
 export async function removeOfflineBlobs(fileIds: string[]): Promise<void> {
   if (fileIds.length === 0) return;
-  try {
-    const db = await openOfflineDB();
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      const store = tx.objectStore(STORE_NAME);
-      for (const id of fileIds) {
-        store.delete(id);
-      }
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
-  } catch {
-    // Ignore
-  }
+  const db = await openOfflineDB();
+  await runTransaction(db, 'readwrite', store => {
+    for (const id of fileIds) {
+      store.delete(id);
+    }
+  });
 }
 
 export function isOfflineAvailable(): boolean {
