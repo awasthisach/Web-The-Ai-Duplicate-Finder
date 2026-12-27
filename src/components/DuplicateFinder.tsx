@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { Copy, FolderInput, CheckCircle, Check, FileText, RefreshCw, Info, ShieldCheck } from 'lucide-react';
 import { DriveFile } from '../types';
-import { findDuplicates, countWorkspaceNativeFiles } from '../lib/duplicateEngine';
+import { findDuplicates, countWorkspaceNativeFiles, getMovableDuplicateFileIds } from '../lib/duplicateEngine';
 import { formatBytes, formatDate } from '../lib/driveApi';
 
 interface DuplicateFinderProps {
@@ -32,10 +32,7 @@ export const DuplicateFinder: React.FC<DuplicateFinderProps> = ({
   const duplicateGroups = useMemo(() => findDuplicates(files), [files]);
   const workspaceNativeCount = useMemo(() => countWorkspaceNativeFiles(files), [files]);
 
-  const confirmedFileIds = useMemo(
-    () => new Set(duplicateGroups.filter(g => g.confirmed).flatMap(g => g.files.map(f => f.id))),
-    [duplicateGroups]
-  );
+  const confirmedFileIds = useMemo(() => getMovableDuplicateFileIds(duplicateGroups), [duplicateGroups]);
 
   const confirmedGroupCount = useMemo(
     () => duplicateGroups.filter(g => g.confirmed).length,
@@ -147,7 +144,7 @@ export const DuplicateFinder: React.FC<DuplicateFinderProps> = ({
         <div className="flex items-start gap-2.5 p-3 rounded-xl bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900/40 text-xs text-blue-800 dark:text-blue-300">
           <Info className="w-4 h-4 shrink-0 mt-0.5" />
           <span>
-            {workspaceNativeCount} Google Docs/Sheets/Slides or shortcut item(s) do not include a Drive checksum. they remain candidates until their exported/downloaded bytes are verified with <strong>Verify SHA-256</strong>. Drive shortcuts cannot be content-hashed.
+            {workspaceNativeCount} Google Docs/Sheets/Slides or shortcut item(s) do not include a Drive checksum. They remain candidates until their exported/downloaded bytes are verified with <strong>Verify SHA-256</strong>. Drive shortcuts cannot be content-hashed.
           </span>
         </div>
       )}
