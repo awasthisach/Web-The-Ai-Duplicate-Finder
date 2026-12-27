@@ -32,8 +32,8 @@ export const DuplicateFinder: React.FC<DuplicateFinderProps> = ({
   const duplicateGroups = useMemo(() => findDuplicates(files), [files]);
   const workspaceNativeCount = useMemo(() => countWorkspaceNativeFiles(files), [files]);
 
-  const allDuplicateFileIds = useMemo(
-    () => new Set(duplicateGroups.flatMap(g => g.files.map(f => f.id))),
+  const confirmedFileIds = useMemo(
+    () => new Set(duplicateGroups.filter(g => g.confirmed).flatMap(g => g.files.map(f => f.id))),
     [duplicateGroups]
   );
 
@@ -47,20 +47,20 @@ export const DuplicateFinder: React.FC<DuplicateFinderProps> = ({
     [duplicateGroups]
   );
 
-  // Prune IDs only if files are no longer present in any duplicate group
+  // Only checksum-confirmed groups may remain selected for moving
   useEffect(() => {
     setSelectedDuplicates(prev => {
       let changed = false;
       const next = new Set<string>();
       for (const id of prev) {
-        if (allDuplicateFileIds.has(id)) next.add(id);
+        if (confirmedFileIds.has(id)) next.add(id);
         else changed = true;
       }
       return changed ? next : prev;
     });
-  }, [allDuplicateFileIds]);
+  }, [confirmedFileIds]);
 
-  // Move is non-destructive and reversible, so ALL duplicate files (confirmed + candidates) are selectable
+  // Candidate groups are not movable until their content is checksum-verified.
   const toggleSelect = (id: string) => {
     setSelectedDuplicates(prev => {
       const next = new Set(prev);
@@ -96,6 +96,7 @@ export const DuplicateFinder: React.FC<DuplicateFinderProps> = ({
   const handleSelectAllCopies = () => {
     const next = new Set<string>();
     duplicateGroups.forEach(group => {
+      if (!group.confirmed) return;
       group.files.slice(1).forEach(f => next.add(f.id));
     });
     setSelectedDuplicates(next);
@@ -104,8 +105,8 @@ export const DuplicateFinder: React.FC<DuplicateFinderProps> = ({
   const handleDeselectAll = () => setSelectedDuplicates(new Set());
 
   const selectedFilesToMove = useMemo(
-    () => files.filter(f => selectedDuplicates.has(f.id)),
-    [files, selectedDuplicates]
+    () => files.filter(f => confirmedFileIds.has(f.id) && selectedDuplicates.has(f.id)),
+    [files, selectedDuplicates, confirmedFileIds]
   );
 
   const handleMoveSelected = () => {
@@ -126,16 +127,16 @@ export const DuplicateFinder: React.FC<DuplicateFinderProps> = ({
               <div className="flex items-center gap-2 flex-wrap">
                 <h2 className="text-base sm:text-xl font-bold tracking-tight">Duplicate Organizer</h2>
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                  <ShieldCheck className="w-3 h-3" /> Safe Move-Only
+                  <ShieldCheck className="w-3 h-3" /> Move-only
                 </span>
               </div>
               <p className="text-xs text-zinc-400 mt-1 max-w-xl">
-                Select any duplicate or candidate copies to move into a review folder — nothing is ever deleted.
+                Only checksum-confirmed duplicate groups can be moved. Verify candidate groups with SHA-256 first; files are never deleted.
               </p>
             </div>
           </div>
           <div className="text-left sm:text-right shrink-0">
-            <p className="text-[10px] text-zinc-400 uppercase tracking-wider font-semibold">Duplicate size</p>
+            <p className="text-[10px] text-zinc-400 uppercase tracking-wider font-semibold">Potential duplicate size</p>
             <p className="text-base sm:text-xl font-bold text-emerald-400 font-mono">{formatBytes(totalReclaimable)}</p>
             <p className="text-[10px] text-zinc-500 mt-0.5">{confirmedGroupCount} verified · {duplicateGroups.length - confirmedGroupCount} candidate</p>
           </div>
@@ -146,7 +147,7 @@ export const DuplicateFinder: React.FC<DuplicateFinderProps> = ({
         <div className="flex items-start gap-2.5 p-3 rounded-xl bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900/40 text-xs text-blue-800 dark:text-blue-300">
           <Info className="w-4 h-4 shrink-0 mt-0.5" />
           <span>
-            {workspaceNativeCount} Google Docs/Sheets/Slides or shortcut item(s) do not include a Drive checksum. You can still select and move them safely for review, or tap <strong>Verify SHA-256</strong> on a group.
+            {workspaceNativeCount} Google Docs/Sheets/Slides or shortcut item(s) do not include a Drive checksum. they remain candidates until their exported/downloaded bytes are verified with <strong>Verify SHA-256</strong>. Drive shortcuts cannot be content-hashed.
           </span>
         </div>
       )}
@@ -209,7 +210,7 @@ export const DuplicateFinder: React.FC<DuplicateFinderProps> = ({
               ? `Verified copy (MD5 ${group.hash.slice(4, 10)}…)`
               : group.hash.startsWith('sha256:')
                 ? `Verified copy (SHA-256 ${group.hash.slice(7, 13)}…)`
-                : 'Candidate (संभावित) — selectable for safe move';
+                : 'Candidate (संभावित) — verify SHA-256 before moving';
 
             return (
               <div
@@ -221,13 +222,13 @@ export const DuplicateFinder: React.FC<DuplicateFinderProps> = ({
                     {hashLabel}
                   </span>
                   <div className="flex items-center gap-3 flex-wrap">
-                    <button
+                    {group.confirmed && <button
                       type="button"
                       onClick={() => toggleGroupCopies(group.files)}
                       className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
                     >
                       {allGroupCopiesSelected ? 'Unselect copies' : 'Select copies'}
-                    </button>
+                    </button>}
                     {!group.confirmed && onVerifyHashes && (
                       <button
                         type="button"
@@ -250,8 +251,8 @@ export const DuplicateFinder: React.FC<DuplicateFinderProps> = ({
                     return (
                       <li
                         key={file.id}
-                        onClick={() => toggleSelect(file.id)}
-                        className={`flex items-center gap-3 px-4 py-3 cursor-pointer transition ${
+                        onClick={() => group.confirmed && toggleSelect(file.id)}
+                        className={`flex items-center gap-3 px-4 py-3 ${group.confirmed ? 'cursor-pointer' : 'cursor-not-allowed opacity-70'} transition ${
                           isSelected ? 'bg-indigo-50/70 dark:bg-indigo-950/30' : 'hover:bg-zinc-50 dark:hover:bg-zinc-800/40'
                         }`}
                       >
@@ -259,10 +260,11 @@ export const DuplicateFinder: React.FC<DuplicateFinderProps> = ({
                           type="button"
                           onClick={e => {
                             e.stopPropagation();
-                            toggleSelect(file.id);
+                            if (group.confirmed) toggleSelect(file.id);
                           }}
-                          className="shrink-0 flex items-center justify-center w-6 h-6 rounded-md cursor-pointer"
-                          aria-label={`Select ${file.name}`}
+                          disabled={!group.confirmed}
+                          className="shrink-0 flex items-center justify-center w-6 h-6 rounded-md cursor-pointer disabled:cursor-not-allowed"
+                          aria-label={group.confirmed ? `Select ${file.name}` : `${file.name} requires SHA-256 verification before selection`}
                           aria-pressed={isSelected}
                         >
                           {isSelected ? (
@@ -290,10 +292,11 @@ export const DuplicateFinder: React.FC<DuplicateFinderProps> = ({
                             type="button"
                             onClick={e => {
                               e.stopPropagation();
-                              onMoveFiles([file]);
+                              if (group.confirmed) onMoveFiles([file]);
                             }}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-indigo-200 dark:border-indigo-800 text-[11px] font-bold text-indigo-600 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 cursor-pointer"
-                            title={`Move ${file.name}`}
+                            disabled={!group.confirmed}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-indigo-200 dark:border-indigo-800 text-[11px] font-bold text-indigo-600 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                            title={group.confirmed ? `Move ${file.name}` : 'Verify SHA-256 before moving this candidate'}
                           >
                             <FolderInput className="w-3.5 h-3.5" />
                             <span>Move</span>
