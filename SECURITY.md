@@ -18,7 +18,7 @@ Drive Semantic Search is a **client-side browser SPA / PWA** that:
 | Topic | Status |
 |-------|--------|
 | OAuth scope | `https://www.googleapis.com/auth/drive` (required so existing Drive files can be moved across folders/Shared Drives) |
-| Access token storage | **In-memory only** (never persisted in `sessionStorage` or `localStorage`). Revoked via POST form body on sign-out |
+| Access token storage | **In-memory only** (never persisted in `sessionStorage` or `localStorage`). Revocation attempted via POST form body on sign-out; failures are surfaced |
 | Vault threat model | New notes require a 12-character minimum passphrase; older entries remain decryptable. Protects against casual device access when locked (passphrase never stored); **not** against active XSS on this origin |
 | Search | Local Unicode/Devanagari-aware keyword & metadata ranking (`src/lib/searchEngine.ts`); no server-side secrets |
 | Duplicate checks | Uses native Google Drive `md5Checksum` (and local `sha256:` for pinned bytes). The UI labels verified matches separately from candidates; both can be moved to a review folder because Move is non-destructive. Candidate status is not proof of a duplicate. |
