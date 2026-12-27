@@ -3,6 +3,7 @@ import { Lock, Plus, Trash2, KeyRound, Eye, EyeOff, ShieldCheck, AlertCircle } f
 import { VaultFile } from '../types';
 import { formatBytes } from '../lib/driveApi';
 import { encryptVaultText, decryptVaultText } from '../lib/vaultCrypto';
+import { decodeVaultNotePayload, encodeVaultNotePayload, VaultNoteMetadata } from '../lib/vaultRecord';
 
 interface PrivacyVaultProps {
   vaultFiles: VaultFile[];
@@ -26,6 +27,7 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
   const [activeDecryptId, setActiveDecryptId] = useState<string | null>(null);
   const [unlockPassphrase, setUnlockPassphrase] = useState('');
   const [decryptedText, setDecryptedText] = useState<Record<string, string>>({});
+  const [decryptedMetadata, setDecryptedMetadata] = useState<Record<string, VaultNoteMetadata>>({});
   const [decryptError, setDecryptError] = useState<string | null>(null);
   const [isDecrypting, setIsDecrypting] = useState(false);
 
@@ -40,18 +42,25 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
 
     setIsEncrypting(true);
     try {
-      const payload = await encryptVaultText(noteContent, passphrase);
+      const metadata: VaultNoteMetadata = {
+        name: noteTitle.trim(),
+        category: 'document',
+        tags: ['vault', 'aes-gcm-256'],
+        description: 'Encrypted with PBKDF2 + AES-GCM-256',
+        size: 0,
+      };
+      const payload = await encryptVaultText(encodeVaultNotePayload(noteContent, metadata), passphrase);
       const newVaultItem: VaultFile = {
         id: 'vault-' + Date.now(),
-        name: noteTitle.trim(),
+        formatVersion: 2,
+        name: 'Encrypted note',
         encryptedData: payload.encryptedData,
         iv: payload.iv,
         salt: payload.salt,
         size: new TextEncoder().encode(noteContent).byteLength,
         createdTime: new Date().toISOString(),
         category: 'document',
-        tags: ['vault', 'aes-gcm-256'],
-        description: 'Encrypted with PBKDF2 + AES-GCM-256',
+        tags: [],
       };
 
       onAddVaultFile(newVaultItem);
@@ -86,7 +95,11 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
           { encryptedData: vf.encryptedData, iv: vf.iv, salt: vf.salt },
           unlockPassphrase
         );
-        setDecryptedText(prev => ({ ...prev, [vf.id]: plaintext }));
+        const decoded = decodeVaultNotePayload(plaintext);
+        setDecryptedText(prev => ({ ...prev, [vf.id]: decoded.content }));
+        if (decoded.version === 2) {
+          setDecryptedMetadata(prev => ({ ...prev, [vf.id]: decoded.metadata }));
+        }
       }
       setUnlockPassphrase('');
       setActiveDecryptId(null);
@@ -98,6 +111,11 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
   };
 
   const handleHide = (id: string) => {
+    setDecryptedMetadata(prev => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
     setDecryptedText(prev => {
       const next = { ...prev };
       delete next[id];
@@ -131,7 +149,7 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
                 </span>
               </div>
               <p className="text-xs text-zinc-600 dark:text-zinc-400">
-                Zero-knowledge client-side encryption using PBKDF2 (310,000 iterations) &amp; AES-GCM.
+                Client-side encryption using PBKDF2 (310,000 iterations) &amp; AES-GCM; note titles and metadata are encrypted for new records.
               </p>
             </div>
           </div>
@@ -228,7 +246,7 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
                     </div>
                     <div className="min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <h4 className="text-xs font-semibold truncate">{vf.name}</h4>
+                        <h4 className="text-xs font-semibold truncate">{decryptedMetadata[vf.id]?.name || vf.name}</h4>
                         {isLegacy && (
                           <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300">
                             Legacy (unencrypted base64)
@@ -236,7 +254,7 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
                         )}
                       </div>
                       <p className="text-[10px] text-zinc-500">
-                        {formatBytes(vf.size)} • Created {new Date(vf.createdTime).toLocaleDateString()}
+                        {vf.formatVersion === 2 && !isUnlocked ? 'Encrypted metadata' : formatBytes(decryptedMetadata[vf.id]?.size ?? vf.size)} • Created {new Date(vf.createdTime).toLocaleDateString()}
                       </p>
                     </div>
                   </div>
