@@ -18,26 +18,26 @@ A local-first, privacy-focused client-side web app for **Google Drive** featurin
 - **Real Folders & Move**: Fetches actual Drive folders (`mimeType = 'application/vnd.google-apps.folder'`), creates real Drive folders (`POST /drive/v3/files`), resolves the real My Drive root ID (`GET /drive/v3/files/root?fields=id`), and moves files using `PATCH /drive/v3/files/{id}?addParents=...&removeParents=...&supportsAllDrives=true`.
 - **No Delete**: Delete/trash actions are intentionally excluded to prevent accidental data loss.
 - **Pagination**: Syncs up to 5,000 files per run with clear truncation warning when capped.
-- **Resilient API Calls**: `fetchWithBackoff` handles `429`/`403` rate limits and transient network failures with exponential backoff, jitter, `Retry-After`, and abortable sleep.
+- **Resilient API Calls**: `fetchWithBackoff` retries only safe `GET`/`HEAD`/`OPTIONS` requests on `429`, recognized Google rate-limit `403` reasons, and transient network failures. It supports both seconds and HTTP-date `Retry-After` values; mutating `POST`/`PATCH` requests are never automatically replayed.
 
 ### 2. Duplicate Organizer (MD5 / SHA-256 + Safe Move-Only)
 - **Native Drive MD5 & On-Demand SHA-256**: Requests `md5Checksum` from Drive metadata (no download needed for binary files), plus **Verify SHA-256** on candidate groups.
 - **All Copies Selectable for Safe Move**: Because moving is reversible and non-destructive, both verified and candidate copies can be selected individually, per group, or in bulk and moved to a review folder.
 - **Shortcuts & Workspace Files**: Detects `shortcutDetails` and labels shortcuts/Google Docs clearly instead of showing misleading `0 B`.
 
-### 3. Semantic & Cross-Lingual Search (Hindi · Hinglish · English)
+### 3. Cross-Lingual Keyword Search (Hindi · Hinglish · English)
 - **Script-Safe Tokenization**: Uses NFC normalization and Unicode property classes (`\p{L}\p{M}\p{N}`) so Hindi/Devanagari letters and combining marks (matras) match reliably.
-- **Local Concept Expansion & Fuzzy Matching**: Expands Hindi/Hinglish/English concepts (e.g., `"employment"` ↔ `"बेरोजगारी"`, `"hemp"` ↔ `"भांग"`) plus prefix/stem matching — 100% locally in the browser with `exact` / `semantic` / `fuzzy` badges.
+- **Local Concept Expansion & Fuzzy Matching**: Expands Hindi/Hinglish/English concepts (e.g., `"employment"` ↔ `"बेरोजगारी"`, `"hemp"` ↔ `"भांग"`) plus prefix/stem matching — 100% locally in the browser with `exact` / `concept` / `fuzzy` badges.
 - **Empty & Punctuation Guards**: Empty or punctuation-only queries never produce false-positive matches.
 
 ### 4. Real Offline Pinning (IndexedDB)
 - Pinning downloads actual file bytes (`?alt=media`) or exports Google Docs/Sheets/Slides (`/export`) and stores them in IndexedDB (`DriveSemanticOfflineDB`).
-- Only marks a file as offline after bytes are persisted; unpinning removes the cached blob.
+- Marks a file offline only after the IndexedDB write transaction completes; cache read/write/delete failures are surfaced rather than reported as success.
 - Offline banner reports the exact number of cached files available.
 
 ### 5. Client-Side Privacy Vault (Zero-Knowledge)
 - Encrypts notes directly in the browser using the **Web Crypto API**: **PBKDF2 (SHA-256, 310,000 iterations)** with random 16-byte salt and **AES-GCM 256-bit** with random 12-byte IV.
-- Full UTF-8 / Devanagari support, passphrase validation, and in-place **Decrypt / View / Hide**.
+- Full UTF-8 / Devanagari support, a **12-character minimum for new passphrases**, backward-compatible decryption of existing vault entries, and in-place **Decrypt / View / Hide**.
 - Passphrases are never stored. Encrypted vault records, file metadata, and folders are persisted in **IndexedDB** (`DriveSemanticAppDB`).
 
 ---
