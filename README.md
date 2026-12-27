@@ -22,7 +22,7 @@ A local-first, privacy-focused client-side web app for **Google Drive** featurin
 
 ### 2. Duplicate Organizer (MD5 / SHA-256 + Safe Move-Only)
 - **Native Drive MD5 & On-Demand SHA-256**: Requests `md5Checksum` from Drive metadata (no download needed for binary files), plus **Verify SHA-256** on candidate groups.
-- **All Copies Selectable for Safe Move**: Because moving is reversible and non-destructive, both verified and candidate copies can be selected individually, per group, or in bulk and moved to a review folder.
+- **Checksum-Gated Move**: Only checksum-confirmed duplicate groups can be selected and moved. Name/size candidates remain blocked until matching SHA-256 hashes are verified; Drive shortcuts cannot be content-hashed.
 - **Shortcuts & Workspace Files**: Detects `shortcutDetails` and labels shortcuts/Google Docs clearly instead of showing misleading `0 B`.
 
 ### 3. Cross-Lingual Keyword Search (Hindi · Hinglish · English)
@@ -68,7 +68,7 @@ npm run check:bundle
 
 ## Security Notes
 - No API secrets or service account keys live in the client bundle.
-- OAuth tokens remain in memory only and are revoked via POST body on sign-out.
+- OAuth tokens remain in memory only; sign-out attempts revocation via POST body and reports when it cannot be confirmed.
 - Text previews inside `FilePreviewModal` run inside a sandboxed `<iframe sandbox="">`.
 - See [SECURITY.md](SECURITY.md) for vulnerability reporting.
 
