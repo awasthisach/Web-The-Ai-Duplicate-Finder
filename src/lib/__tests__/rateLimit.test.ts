@@ -84,4 +84,15 @@ describe('fetchWithBackoff', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+
+  it('does not retry a POST Request object when init is omitted', async () => {
+    const fetchMock = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'));
+    vi.stubGlobal('fetch', fetchMock);
+    const request = new Request('https://example.com', { method: 'POST', body: 'create' });
+    await expect(
+      fetchWithBackoff(request, undefined, { maxRetries: 3, baseMs: 10 })
+    ).rejects.toThrow('Failed to fetch');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
 });
