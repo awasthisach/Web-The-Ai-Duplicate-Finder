@@ -1,0 +1,68 @@
+import { describe, expect, it } from 'vitest';
+import { DriveFile } from '../../types';
+import { findDuplicates, getMovableDuplicateFileIds } from '../duplicateEngine';
+
+function makeFile(id: string, overrides: Partial<DriveFile> = {}): DriveFile {
+  return {
+    id,
+    name: 'report.pdf',
+    mimeType: 'application/pdf',
+    size: 1024,
+    modifiedTime: '2026-01-01T00:00:00.000Z',
+    createdTime: '2025-12-01T00:00:00.000Z',
+    category: 'pdf',
+    isOffline: false,
+    isEncrypted: false,
+    contentHash: '',
+    tags: [],
+    semanticSummary: '',
+    starred: false,
+    ...overrides,
+  };
+}
+
+describe('duplicate move eligibility', () => {
+  it('does not allow name-and-size candidates to be moved', () => {
+    const groups = findDuplicates([
+      makeFile('candidate-a'),
+      makeFile('candidate-b'),
+    ]);
+
+    expect(groups).toHaveLength(1);
+    expect(groups[0].confirmed).toBe(false);
+    expect(getMovableDuplicateFileIds(groups).size).toBe(0);
+  });
+
+  it('allows only files in checksum-confirmed MD5 groups', () => {
+    const groups = findDuplicates([
+      makeFile('verified-a', { md5Checksum: 'abcdef123456' }),
+      makeFile('verified-b', { md5Checksum: 'ABCDEF123456' }),
+      makeFile('candidate-a', { name: 'other.pdf', size: 2048 }),
+      makeFile('candidate-b', { name: 'other.pdf', size: 2048 }),
+    ]);
+
+    expect(groups).toHaveLength(2);
+    expect(getMovableDuplicateFileIds(groups)).toEqual(new Set(['verified-a', 'verified-b']));
+  });
+
+  it('allows a candidate group only after matching SHA-256 hashes are available', () => {
+    const groups = findDuplicates([
+      makeFile('sha-a', { contentHash: 'sha256:abc123' }),
+      makeFile('sha-b', { contentHash: 'sha256:abc123' }),
+    ]);
+
+    expect(groups).toHaveLength(1);
+    expect(groups[0].confirmed).toBe(true);
+    expect(getMovableDuplicateFileIds(groups)).toEqual(new Set(['sha-a', 'sha-b']));
+  });
+
+  it('does not group same-name files when their SHA-256 hashes differ', () => {
+    const groups = findDuplicates([
+      makeFile('sha-a', { contentHash: 'sha256:abc123' }),
+      makeFile('sha-b', { contentHash: 'sha256:def456' }),
+    ]);
+
+    expect(groups).toHaveLength(0);
+    expect(getMovableDuplicateFileIds(groups).size).toBe(0);
+  });
+});
