@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { requestGsiToken, ensureValidToken, SCOPES, setCachedAccessToken } from '../firebaseAuth';
+import { requestGsiToken, ensureValidToken, googleSignOut, SCOPES, setCachedAccessToken } from '../firebaseAuth';
 
 describe('firebaseAuth popup handling', () => {
   afterEach(() => {
@@ -79,4 +79,17 @@ describe('firebaseAuth popup handling', () => {
     expect(token).toBeNull();
     expect(initTokenClient).not.toHaveBeenCalled();
   });
+
+  it('reports OAuth revocation failure instead of silently claiming success', async () => {
+    setCachedAccessToken('test-access-token', 3600);
+    const fetchMock = vi.fn().mockResolvedValue(new Response('temporarily unavailable', { status: 503 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(googleSignOut()).resolves.toBe(false);
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://oauth2.googleapis.com/revoke',
+      expect.objectContaining({ method: 'POST' })
+    );
+  });
+
 });
