@@ -313,26 +313,36 @@ export const signInWithGsi = async (): Promise<{
   }
 };
 
-export const googleSignOut = async (): Promise<void> => {
+export const googleSignOut = async (): Promise<boolean> => {
   const token = cachedAccessToken;
   persistToken(null);
+  let cleanupSucceeded = true;
+
   try {
     await signOut(auth);
   } catch (err) {
+    cleanupSucceeded = false;
     console.warn('Firebase signOut error:', err);
   }
 
   if (token) {
     try {
-      await fetch('https://oauth2.googleapis.com/revoke', {
+      const response = await fetch('https://oauth2.googleapis.com/revoke', {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({ token }).toString(),
       });
-    } catch {
-      // Ignore revocation network failures
+      if (!response.ok) {
+        cleanupSucceeded = false;
+        console.warn('Google OAuth token revocation failed:', response.status, response.statusText);
+      }
+    } catch (err) {
+      cleanupSucceeded = false;
+      console.warn('Google OAuth token revocation request failed:', err);
     }
   }
+
+  return cleanupSucceeded;
 };
 
 export const getAccessToken = async (): Promise<string | null> => {
