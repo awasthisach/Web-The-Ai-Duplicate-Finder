@@ -231,6 +231,7 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
         ) : (
           vaultFiles.map(vf => {
             const isLegacy = vf.iv.startsWith('iv-') && vf.salt.startsWith('salt-');
+            const hasLegacyPlaintextMetadata = !vf.formatVersion && !isLegacy;
             const isUnlocked = Object.prototype.hasOwnProperty.call(decryptedText, vf.id);
             const isPrompting = activeDecryptId === vf.id;
 
@@ -250,6 +251,11 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
                         {isLegacy && (
                           <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300">
                             Legacy (unencrypted base64)
+                          </span>
+                        )}
+                        {hasLegacyPlaintextMetadata && (
+                          <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300">
+                            Legacy metadata (plaintext)
                           </span>
                         )}
                       </div>
