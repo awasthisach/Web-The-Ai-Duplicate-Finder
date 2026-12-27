@@ -74,7 +74,8 @@ export async function fetchWithBackoff(
 ): Promise<Response> {
   const maxRetries = opts.maxRetries ?? 5;
   const baseMs = opts.baseMs ?? 500;
-  const retrySafe = isSafeToRetry(init?.method);
+  const requestMethod = init?.method ?? (typeof Request !== 'undefined' && input instanceof Request ? input.method : 'GET');
+  const retrySafe = isSafeToRetry(requestMethod);
   let last: Response | null = null;
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
