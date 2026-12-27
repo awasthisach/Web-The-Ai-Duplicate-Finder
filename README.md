@@ -35,10 +35,10 @@ A local-first, privacy-focused client-side web app for **Google Drive** featurin
 - Marks a file offline only after the IndexedDB write transaction completes; cache read/write/delete failures are surfaced rather than reported as success.
 - Offline banner reports the exact number of cached files available.
 
-### 5. Client-Side Privacy Vault (Zero-Knowledge)
+### 5. Client-Side Encrypted Note Vault
 - Encrypts notes directly in the browser using the **Web Crypto API**: **PBKDF2 (SHA-256, 310,000 iterations)** with random 16-byte salt and **AES-GCM 256-bit** with random 12-byte IV.
 - Full UTF-8 / Devanagari support, a **12-character minimum for new passphrases**, backward-compatible decryption of existing vault entries, and in-place **Decrypt / View / Hide**.
-- Passphrases are never stored. Encrypted vault records, file metadata, and folders are persisted in **IndexedDB** (`DriveSemanticAppDB`).
+- Passphrases are never stored. Note content is encrypted; note titles and display metadata (such as tags and descriptions) remain plaintext in **IndexedDB** (`DriveSemanticAppDB`). This metadata limitation is documented in [SECURITY.md](SECURITY.md).
 
 ---
 
@@ -61,8 +61,6 @@ npm test
 npm run build
 npm run check:bundle
 ```
-
-*(Optional)* Configure `VITE_EMBED_ENDPOINT` in `.env` if you deploy an external authenticated embedding endpoint.
 
 ---
 
