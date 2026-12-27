@@ -17,9 +17,9 @@ Drive Semantic Search is a **client-side browser SPA / PWA** that:
 
 | Topic | Status |
 |-------|--------|
-| OAuth scope | `https://www.googleapis.com/auth/drive` (required so existing Drive files can be moved across folders/Shared Drives) |
+| Firebase Auth persistence | Uses the Firebase SDK browser-default persistence (normally LOCAL); this is separate from the Google Drive OAuth access token, which is held in memory only. |\n| OAuth scope | `https://www.googleapis.com/auth/drive` (required so existing Drive files can be moved across folders/Shared Drives) |
 | Access token storage | **In-memory only** (never persisted in `sessionStorage` or `localStorage`). Revocation attempted via POST form body on sign-out; failures are surfaced |
-| Vault threat model | New notes require a 12-character minimum passphrase; older entries remain decryptable. Protects against casual device access when locked (passphrase never stored); **not** against active XSS on this origin |
+| Vault threat model | Note bodies are encrypted with PBKDF2 + AES-GCM; titles, tags, descriptions, and other display metadata remain plaintext in IndexedDB. New notes require a 12-character minimum passphrase; older entries remain decryptable. Does not protect against active XSS on this origin. |
 | Search | Local Unicode/Devanagari-aware keyword & metadata ranking (`src/lib/searchEngine.ts`); no server-side secrets |
 | Duplicate checks | Uses native Google Drive `md5Checksum` and locally computed `sha256:` hashes. Only checksum-confirmed groups can be moved; name/size candidates are blocked until matching SHA-256 hashes are verified. Moving changes Drive parents and may affect access; review the destination before confirming. |
 | File previews | Text previews render inside a sandboxed `<iframe sandbox="">` |
