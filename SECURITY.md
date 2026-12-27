@@ -23,7 +23,8 @@ Drive Semantic Search is a **client-side browser SPA / PWA** that:
 | Search | Local Unicode/Devanagari-aware keyword & metadata ranking (`src/lib/searchEngine.ts`); no server-side secrets |
 | Duplicate checks | Uses native Google Drive `md5Checksum` (and local `sha256:` for pinned bytes). The UI labels verified matches separately from candidates; both can be moved to a review folder because Move is non-destructive. Candidate status is not proof of a duplicate. |
 | File previews | Text previews render inside a sandboxed `<iframe sandbox="">` |
-| API retries | Automatic retries are limited to safe `GET`/`HEAD`/`OPTIONS` methods; `403` is retried only for recognized Google rate-limit reasons (or an explicit `Retry-After` header). Mutating requests are not replayed. |\n| Automated security | GitHub CodeQL Code Scanning, Secret Scanning, Dependabot alerts, and CI production `npm audit --omit=dev --audit-level=high` |
+| API retries | Automatic retries are limited to safe `GET`/`HEAD`/`OPTIONS` methods; `403` is retried only for recognized Google rate-limit reasons (or an explicit `Retry-After` header). Mutating requests are not replayed. |
+| Automated security | GitHub CodeQL Code Scanning, Secret Scanning, Dependabot alerts, and CI production `npm audit --omit=dev --audit-level=high` |
 | Offline cache | Real bytes stored in browser IndexedDB (`DriveSemanticOfflineDB`); writes/deletes wait for transaction completion and storage failures are surfaced. Drive blobs are cleared on sign-out when storage permits. |
 
 ## Reporting a vulnerability
