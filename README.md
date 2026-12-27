@@ -13,7 +13,7 @@ A local-first, privacy-focused client-side web app for **Google Drive** featurin
 ## Features
 
 ### 1. Google Drive Sync & Real Move (Move-Only — No Delete)
-- **Authentication**: Google Sign-In via Firebase Auth popup/redirect and direct Google Identity Services (GIS) fallback. OAuth access tokens are kept **in memory only** (never saved to `sessionStorage` or `localStorage`), and sign-out revokes tokens via a POST form body (not URL query string).
+- **Authentication**: Google Sign-In via Firebase Auth popup/redirect and direct Google Identity Services (GIS) fallback. OAuth access tokens are kept **in memory only** (never saved to `sessionStorage` or `localStorage`), and sign-out attempts token revocation via a POST form body (not URL query string), reporting when revocation cannot be confirmed.
 - **Drive Scope**: Uses `https://www.googleapis.com/auth/drive` so existing Drive files can be moved across folders and Shared Drives.
 - **Real Folders & Move**: Fetches actual Drive folders (`mimeType = 'application/vnd.google-apps.folder'`), creates real Drive folders (`POST /drive/v3/files`), resolves the real My Drive root ID (`GET /drive/v3/files/root?fields=id`), and moves files using `PATCH /drive/v3/files/{id}?addParents=...&removeParents=...&supportsAllDrives=true`.
 - **No Delete**: Delete/trash actions are intentionally excluded to prevent accidental data loss.
