@@ -427,7 +427,7 @@ export function useDriveApp() {
       setFolders(prev => prev.filter(f => !f.isGoogleDriveFolder));
       showDriveToast(cacheCleared && signOutClean
         ? 'Signed out of Google Drive and cleared cached Drive blobs.'
-        : 'Signed out locally, but token revocation or cache cleanup was not confirmed. Reconnect or clear cached Drive blobs manually if needed.');
+        : 'Signed out locally, but token revocation or cache cleanup was not confirmed. Reconnect later; some cached Drive blobs may remain in this browser's IndexedDB.');
     } catch (err) {
       console.warn('Sign out error:', err);
     }
@@ -638,9 +638,14 @@ export function useDriveApp() {
     if (!target) return;
 
     if (target.isOffline) {
-      await removeOfflineBlob(id);
-      setFiles(prev => prev.map(f => (f.id === id ? { ...f, isOffline: false } : f)));
-      showDriveToast(`Removed "${target.name}" from offline cache.`);
+      try {
+        await removeOfflineBlob(id);
+        setFiles(prev => prev.map(f => (f.id === id ? { ...f, isOffline: false } : f)));
+        showDriveToast(`Removed "${target.name}" from offline cache.`);
+      } catch (err: any) {
+        console.warn('Offline unpin failed:', err);
+        showDriveToast(`Could not remove "${target.name}" from offline cache: ${err?.message || 'Storage error'}`);
+      }
       return;
     }
 
@@ -676,10 +681,15 @@ export function useDriveApp() {
     }
 
     // Check if bytes were already cached locally
-    const existingBlob = await getOfflineBlob(id);
-    if (existingBlob) {
-      setFiles(prev => prev.map(f => (f.id === id ? { ...f, isOffline: true } : f)));
-      showDriveToast(`"${target.name}" marked offline (cached bytes found).`);
+    try {
+      const existingBlob = await getOfflineBlob(id);
+      if (existingBlob) {
+        setFiles(prev => prev.map(f => (f.id === id ? { ...f, isOffline: true } : f)));
+        showDriveToast(`"${target.name}" marked offline (cached bytes found).`);
+        return;
+      }
+    } catch (err: any) {
+      showDriveToast(`Could not check offline cache: ${err?.message || 'Storage error'}`);
       return;
     }
 
