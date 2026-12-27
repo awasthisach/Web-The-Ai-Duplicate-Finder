@@ -33,8 +33,8 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
     e.preventDefault();
     setFormError(null);
     if (!noteTitle.trim() || !noteContent.trim()) return;
-    if (passphrase.length < 4) {
-      setFormError('Passphrase must be at least 4 characters.');
+    if (passphrase.length < 12) {
+      setFormError('Passphrase must be at least 12 characters.');
       return;
     }
 
@@ -170,11 +170,11 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
           />
           <input
             type="password"
-            placeholder="Encryption passphrase (min 4 characters — remember this to decrypt)"
+            placeholder="Encryption passphrase (min 12 characters — remember this to decrypt)"
             value={passphrase}
             onChange={e => setPassphrase(e.target.value)}
             className="w-full px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs"
-            minLength={4}
+            minLength={12}
             required
           />
           {formError && (
