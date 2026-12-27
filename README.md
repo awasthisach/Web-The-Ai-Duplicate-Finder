@@ -27,7 +27,7 @@ A local-first, privacy-focused client-side web app for **Google Drive** featurin
 
 ### 3. Cross-Lingual Keyword Search (Hindi · Hinglish · English)
 - **Script-Safe Tokenization**: Uses NFC normalization and Unicode property classes (`\p{L}\p{M}\p{N}`) so Hindi/Devanagari letters and combining marks (matras) match reliably.
-- **Local Concept Expansion & Fuzzy Matching**: Expands Hindi/Hinglish/English concepts (e.g., `"employment"` ↔ `"बेरोजगारी"`, `"hemp"` ↔ `"भांग"`) plus prefix/stem matching — 100% locally in the browser with `exact` / `concept` / `fuzzy` badges.
+- **Local Concept Expansion & Fuzzy Matching**: Expands Hindi/Hinglish/English concepts (e.g., `"employment"` ↔ `"बेरोजगारी"`, `"hemp"` ↔ `"भांग"`) plus prefix/stem matching — 100% locally in the browser with `exact` / `semantic` / `fuzzy` badges. The semantic tier uses curated local concept expansion, not neural embeddings or a remote AI model.
 - **Empty & Punctuation Guards**: Empty or punctuation-only queries never produce false-positive matches.
 
 ### 4. Real Offline Pinning (IndexedDB)
