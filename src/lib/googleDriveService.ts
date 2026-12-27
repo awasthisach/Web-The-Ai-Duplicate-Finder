@@ -482,22 +482,45 @@ export async function listSharedDrives(
   if (!accessToken) return [];
 
   try {
-    const url =
-      'https://www.googleapis.com/drive/v3/drives?pageSize=50&fields=drives(id,name)';
-    const response = await fetchWithBackoff(
-      url,
-      {
-        headers: { Authorization: 'Bearer ' + accessToken },
-      },
-      { maxRetries: 2, label: 'listSharedDrives' }
-    );
+    const drives: SharedDriveInfo[] = [];
+    let pageToken: string | undefined;
+    const seenPageTokens = new Set<string>();
 
-    if (!response.ok) return [];
-    const data = await response.json();
-    return (data.drives || []).map((d: any) => ({
-      id: d.id,
-      name: d.name || 'Shared Drive',
-    }));
+    do {
+      const params = new URLSearchParams({
+        pageSize: '100',
+        fields: 'nextPageToken,drives(id,name)',
+      });
+      if (pageToken) params.set('pageToken', pageToken);
+
+      const response = await fetchWithBackoff(
+        `https://www.googleapis.com/drive/v3/drives?${params.toString()}`,
+        {
+          headers: { Authorization: 'Bearer ' + accessToken },
+        },
+        { maxRetries: 2, label: 'listSharedDrives' }
+      );
+
+      if (!response.ok) {
+        throw new Error(`Shared Drive listing failed (${response.status}): ${response.statusText}`);
+      }
+
+      const data = await response.json();
+      drives.push(...(data.drives || []).map((drive: any) => ({
+        id: drive.id,
+        name: drive.name || 'Shared Drive',
+      })));
+
+      pageToken = typeof data.nextPageToken === 'string' && data.nextPageToken
+        ? data.nextPageToken
+        : undefined;
+      if (pageToken && seenPageTokens.has(pageToken)) {
+        throw new Error('Google Drive returned a repeated Shared Drive page token.');
+      }
+      if (pageToken) seenPageTokens.add(pageToken);
+    } while (pageToken);
+
+    return drives;
   } catch (err) {
     console.warn('Failed to fetch shared drives:', err);
     return [];
