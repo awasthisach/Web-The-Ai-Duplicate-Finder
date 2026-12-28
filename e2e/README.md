@@ -1,20 +1,28 @@
-# E2E Smoke Checklist (Optional Playwright Setup)
+# Browser E2E tests
 
-Install Playwright when ready to automate browser checks:
+The repository includes an executable Playwright suite in `e2e/*.e2e.ts`.
+
+## Run locally
 
 ```bash
-npm i -D @playwright/test
+npm ci
 npx playwright install chromium
+npm run test:e2e
 ```
 
-Suggested smoke cases (`e2e/smoke.spec.ts`):
+The GitHub Actions CI job installs Chromium and its system dependencies with:
 
-1. Normal load renders Dashboard without `ErrorBoundary` fallback.
-2. Demo Drive connects and displays sample files + folders with **no Delete buttons** anywhere.
-3. Smart Search finds Hindi/Devanagari queries (`बजट`, `रिपोर्ट`) and returns empty results for punctuation-only queries (`!!!`).
-4. Duplicate Organizer keeps unconfirmed candidates locked and shows **Move selected to folder** (no Trash/Delete).
-5. Privacy Vault encrypts a Unicode/Devanagari note with PBKDF2 + AES-GCM-256, rejects wrong passphrases, and decrypts with the right passphrase.
-6. Offline Files tab reflects only files actually pinned in IndexedDB.
-7. `Select all visible` selects at most `PAGE_SIZE` (60) items.
+```bash
+npx playwright install --with-deps chromium
+npm run test:e2e
+```
 
-Run against `npm run preview` (port 4173).
+## Current coverage
+
+- App boot and Dashboard rendering.
+- Hindi/Devanagari search and punctuation-only empty results.
+- Vault note encryption/decryption with Unicode content and the 12-character passphrase minimum.
+- Duplicate Organizer blocks selection and movement for unverified name/size candidates.
+- Offline Files hydration reconciles saved `isOffline` flags against actual cached blobs in IndexedDB.
+
+The suite uses a local Vite server and Chromium; it does not sign into a real Google account. Live Google OAuth, real Drive reads/moves, and account-mismatch flows remain separate integration-test work.
