@@ -33,6 +33,18 @@ const LEGACY_LS_FOLDERS = 'drive_app_folders_v2';
 const LEGACY_LS_VAULT = 'drive_app_vault_v2';
 export const SYNC_MAX_FILES = 5000;
 
+async function validateOfflineFlags(files: DriveFile[]): Promise<DriveFile[]> {
+  return Promise.all(files.map(async file => {
+    if (!file.isOffline) return file;
+    try {
+      const cachedBlob = await getOfflineBlob(file.id);
+      return cachedBlob ? file : { ...file, isOffline: false };
+    } catch {
+      return { ...file, isOffline: false };
+    }
+  }));
+}
+
 export function readSavedDriveCorpus(): { corpus: DriveCorpus; sharedDriveId: string } {
   try {
     if (typeof sessionStorage === 'undefined') {
@@ -124,17 +136,19 @@ export function useDriveApp() {
         ]);
         if (cancelled) return;
 
-        if (dbFiles) {
-          setFiles(dbFiles);
-        } else {
+        let filesToHydrate = dbFiles;
+        if (!filesToHydrate) {
           try {
             const legacy = localStorage.getItem(LEGACY_LS_FILES);
             if (legacy) {
-              setFiles(JSON.parse(legacy));
+              filesToHydrate = JSON.parse(legacy) as DriveFile[];
               localStorage.removeItem(LEGACY_LS_FILES);
             }
           } catch {}
         }
+        const verifiedFiles = await validateOfflineFlags(filesToHydrate || INITIAL_DEMO_FILES);
+        if (cancelled) return;
+        setFiles(verifiedFiles);
 
         if (dbFolders) {
           setFolders(dbFolders);
