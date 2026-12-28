@@ -239,6 +239,8 @@ export const initAuth = (
       if (cachedAccessToken && !isTokenExpired() && isTokenUsableForAuth(cachedTokenUid, user.uid, cachedTokenEmail, user.email)) {
         if (!isSigningIn) notifySuccess(user, cachedAccessToken);
       } else if (!isSigningIn) {
+        // A Firebase account change invalidates any cached token tied to the old identity.
+        if (cachedAccessToken) persistToken(null);
         lastNotifiedUid = null;
         if (onAuthFailure) onAuthFailure();
       }
@@ -377,14 +379,24 @@ export const googleSignOut = async (): Promise<boolean> => {
 };
 
 export const getAccessToken = async (): Promise<string | null> => {
-  if (!cachedAccessToken || isTokenExpired()) return null;
+  if (!cachedAccessToken) return null;
+  if (isTokenExpired()) {
+    persistToken(null);
+    return null;
+  }
   const currentUser = auth.currentUser;
-  return isTokenUsableForAuth(
+  if (!isTokenUsableForAuth(
     cachedTokenUid,
     currentUser?.uid ?? null,
     cachedTokenEmail,
     currentUser?.email ?? null
-  ) ? cachedAccessToken : null;
+  )) {
+    // Do not retain a token known to belong to a different active Firebase account.
+    // A null currentUser can also mean initial auth hydration is still in progress.
+    if (currentUser) persistToken(null);
+    return null;
+  }
+  return cachedAccessToken;
 };
 
 export const setCachedAccessToken = (token: string | null, expiresInSeconds?: number, userUid?: string, userEmail?: string) => {
@@ -401,12 +413,20 @@ export const ensureValidToken = async (
 ): Promise<string | null> => {
   if (cachedAccessToken && !isTokenExpired()) {
     const currentUser = auth.currentUser;
-    return isTokenUsableForAuth(
+    if (isTokenUsableForAuth(
       cachedTokenUid,
       currentUser?.uid ?? null,
       cachedTokenEmail,
       currentUser?.email ?? null
-    ) ? cachedAccessToken : null;
+    )) {
+      return cachedAccessToken;
+    }
+    // Keep a UID-bound token during initial auth hydration, but clear it as soon
+    // as an active Firebase user proves that the cached token belongs elsewhere.
+    if (currentUser) persistToken(null);
+    else return null;
+  } else if (cachedAccessToken) {
+    persistToken(null);
   }
   if (!interactive) {
     return null;
