@@ -223,13 +223,9 @@ export function useDriveApp() {
     });
   }, [folders, dbHydrated, showDriveToast]);
 
-  useEffect(() => {
-    if (!dbHydrated) return;
-    saveAppState('vault', vaultFiles).catch(err => {
-      console.warn('Failed to persist vault to IndexedDB:', err);
-      showDriveToast('Warning: could not save encrypted vault to local storage.');
-    });
-  }, [vaultFiles, dbHydrated, showDriveToast]);
+  // Vault mutations persist transactionally through commitVaultFiles. Do not add
+  // a second state-driven writer here: it could race the serialized queue and
+  // overwrite a newer committed record list with an older render snapshot.
 
   // Sync Google Drive files (including real md5Checksum) and folders
   const handleSyncGoogleDrive = useCallback(
