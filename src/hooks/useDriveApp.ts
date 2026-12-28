@@ -64,6 +64,8 @@ export function useDriveApp() {
   const [files, setFiles] = useState<DriveFile[]>(INITIAL_DEMO_FILES);
   const [folders, setFolders] = useState<FolderItem[]>(INITIAL_FOLDERS);
   const [vaultFiles, setVaultFiles] = useState<VaultFile[]>([]);
+  const vaultFilesRef = useRef<VaultFile[]>([]);
+  const vaultMutationQueueRef = useRef<Promise<void>>(Promise.resolve());
   const [dbHydrated, setDbHydrated] = useState<boolean>(false);
 
   const [isGoogleConnected, setIsGoogleConnected] = useState<boolean>(false);
@@ -163,12 +165,15 @@ export function useDriveApp() {
         }
 
         if (dbVault) {
+          vaultFilesRef.current = dbVault;
           setVaultFiles(dbVault);
         } else {
           try {
             const legacy = localStorage.getItem(LEGACY_LS_VAULT);
             if (legacy) {
-              setVaultFiles(JSON.parse(legacy));
+              const legacyVault = JSON.parse(legacy) as VaultFile[];
+              vaultFilesRef.current = legacyVault;
+              setVaultFiles(legacyVault);
               localStorage.removeItem(LEGACY_LS_VAULT);
             }
           } catch {}
@@ -802,32 +807,41 @@ export function useDriveApp() {
     }
   };
 
+  // Serialize Vault writes so concurrent mutations cannot overwrite one another
+  // using stale React state snapshots.
+  const commitVaultFiles = useCallback((
+    update: (current: VaultFile[]) => VaultFile[]
+  ): Promise<void> => {
+    const operation = vaultMutationQueueRef.current.then(async () => {
+      if (!dbHydrated) {
+        throw new Error('Vault is still loading saved notes. Please wait a moment and try again.');
+      }
+      const nextVaultFiles = update(vaultFilesRef.current);
+      await saveAppState('vault', nextVaultFiles);
+      vaultFilesRef.current = nextVaultFiles;
+      setVaultFiles(nextVaultFiles);
+    });
+    vaultMutationQueueRef.current = operation.catch(() => undefined);
+    return operation;
+  }, [dbHydrated]);
+
   const handleAddVaultFile = async (newFile: VaultFile): Promise<void> => {
-    if (!dbHydrated) {
-      throw new Error('Vault is still loading saved notes. Please wait a moment and try again.');
-    }
-    const nextVaultFiles = [newFile, ...vaultFiles];
-    // Do not report success or update in-memory state until IndexedDB confirms the commit.
-    await saveAppState('vault', nextVaultFiles);
-    setVaultFiles(nextVaultFiles);
+    await commitVaultFiles(current => [newFile, ...current]);
     showDriveToast(`Encrypted and saved "${newFile.name}" to Vault.`);
   };
 
-  const handleDeleteVaultFile = (id: string) => {
-    setVaultFiles(prev => prev.filter(f => f.id !== id));
+  const handleDeleteVaultFile = async (id: string): Promise<void> => {
+    await commitVaultFiles(current => current.filter(file => file.id !== id));
     showDriveToast('Vault item removed.');
   };
 
-  const handleUpdateVaultFile = async (updatedFile: VaultFile) => {
-    const exists = vaultFiles.some(file => file.id === updatedFile.id);
-    if (!exists) throw new Error('Vault note no longer exists. Reload the Vault and try again.');
-
-    const nextVaultFiles = vaultFiles.map(file =>
-      file.id === updatedFile.id ? updatedFile : file
-    );
-    // Do not replace the in-memory legacy record until IndexedDB confirms commit.
-    await saveAppState('vault', nextVaultFiles);
-    setVaultFiles(nextVaultFiles);
+  const handleUpdateVaultFile = async (updatedFile: VaultFile): Promise<void> => {
+    await commitVaultFiles(current => {
+      if (!current.some(file => file.id === updatedFile.id)) {
+        throw new Error('Vault note no longer exists. Reload the Vault and try again.');
+      }
+      return current.map(file => file.id === updatedFile.id ? updatedFile : file);
+    });
     showDriveToast('Vault note migrated. Its title and metadata are now encrypted.');
   };
 
