@@ -194,6 +194,43 @@ describe('firebaseAuth popup handling', () => {
 
 
 
+
+  it('waits for Firebase auth hydration before accepting a standalone GIS token', async () => {
+    const currentUserSpy = vi.spyOn(auth, 'currentUser', 'get');
+    currentUserSpy.mockReturnValue(null);
+    vi.spyOn(auth, 'authStateReady').mockImplementation(async () => {
+      currentUserSpy.mockReturnValue({
+        uid: 'firebase-user-active',
+        email: 'active@example.com',
+      } as any);
+    });
+
+    let capturedConfig: any;
+    vi.stubGlobal('window', {
+      google: {
+        accounts: {
+          oauth2: {
+            initTokenClient: vi.fn(config => {
+              capturedConfig = config;
+              return {
+                requestAccessToken: vi.fn(() => {
+                  void capturedConfig.callback({ access_token: 'token-for-other-account', expires_in: 3600 });
+                }),
+              };
+            }),
+          },
+        },
+      },
+    });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(
+      JSON.stringify({ email: 'other@example.com', email_verified: true }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    )));
+
+    await expect(signInWithGsi()).rejects.toMatchObject({ code: 'auth/account-mismatch' });
+    await expect(getAccessToken()).resolves.toBeNull();
+  });
+
   it('preserves the GIS token expiry returned by Google', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-28T00:00:00.000Z'));
