@@ -47,6 +47,7 @@ export function decodeVaultNotePayload(plaintext: string): DecodedVaultNote {
       tags?: unknown;
       description?: unknown;
       size?: unknown;
+      createdTime?: unknown;
     };
   };
   const metadata = value.metadata;
