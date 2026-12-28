@@ -9,6 +9,7 @@ describe('vault record payload versioning', () => {
       tags: ['private', 'व्यक्तिगत'],
       description: 'गोपनीय विवरण',
       size: 24,
+      createdTime: '2026-12-28T00:00:00.000Z',
     };
 
     const encoded = encodeVaultNotePayload('निजी सामग्री', metadata);
