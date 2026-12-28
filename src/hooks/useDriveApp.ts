@@ -26,6 +26,7 @@ import {
 import { computeSha256Hex } from '../lib/vaultCrypto';
 import { getOfflineBlob, saveOfflineBlob, removeOfflineBlob, removeOfflineBlobs } from '../lib/offlineCache';
 import { loadAppState, saveAppState } from '../lib/appDb';
+import { requiresLiveDriveHashVerification } from '../lib/duplicateVerification';
 
 const LEGACY_LS_FILES = 'drive_app_files_v2';
 const LEGACY_LS_FOLDERS = 'drive_app_folders_v2';
@@ -724,16 +725,22 @@ export function useDriveApp() {
         }
 
         try {
-          const cachedBlob = await getOfflineBlob(file.id);
-          if (cachedBlob) {
-            const hex = await computeSha256Hex(await cachedBlob.arrayBuffer());
+          if (requiresLiveDriveHashVerification(file)) {
+            // Cached Drive bytes are snapshots and may be stale after a remote edit.
+            // Only a fresh download can prove the current remote content hash.
+            if (!token) {
+              failed++;
+              continue;
+            }
+            const { bytes } = await downloadDriveFileBytes(token, file.id, file.mimeType);
+            const hex = await computeSha256Hex(bytes);
             hashed.set(file.id, `sha256:${hex}`);
             continue;
           }
 
-          if (file.isGoogleDriveItem && token) {
-            const { bytes } = await downloadDriveFileBytes(token, file.id, file.mimeType);
-            const hex = await computeSha256Hex(bytes);
+          const cachedBlob = await getOfflineBlob(file.id);
+          if (cachedBlob) {
+            const hex = await computeSha256Hex(await cachedBlob.arrayBuffer());
             hashed.set(file.id, `sha256:${hex}`);
           } else {
             failed++;
@@ -752,11 +759,11 @@ export function useDriveApp() {
           `SHA-256 verified for ${hashed.size} file(s)${skippedShortcuts ? ` (${skippedShortcuts} shortcut(s) skipped)` : ''}${failed ? `, ${failed} failed` : ''}.`
         );
       } else if (skippedShortcuts > 0 && failed === 0) {
-        showDriveToast('Drive shortcuts have no file bytes to hash — you can still select and move them.');
+        showDriveToast('Drive shortcuts have no file bytes to hash and remain blocked from duplicate moves.');
       } else if (!token && failed > 0) {
         showDriveToast('Connect Google Drive to verify file checksums.');
       } else if (failed > 0) {
-        showDriveToast(`Could not verify ${failed} file(s). You can still select and move them for review.`);
+        showDriveToast(`Could not verify ${failed} file(s); unverified candidates remain blocked from duplicate moves.`);
       } else {
         showDriveToast('Selected files are already checksum-verified.');
       }
