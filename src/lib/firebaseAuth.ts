@@ -79,6 +79,12 @@ export function isTokenUsableForAuth(
   return !!tokenEmail && !!currentEmail && tokenEmail === currentEmail.trim().toLowerCase();
 }
 
+async function waitForAuthStateReady(): Promise<void> {
+  // currentUser is null both when no session exists and while Firebase is still
+  // restoring persisted auth state. Resolve that ambiguity before accepting GIS.
+  await auth.authStateReady();
+}
+
 function isTokenExpired(): boolean {
   if (!cachedAccessToken) return true;
   if (!tokenExpiresAt) return false;
@@ -335,6 +341,7 @@ export const signInWithGsi = async (): Promise<{
       throw makeAuthError('Google OAuth Client ID is not configured.', 'auth/missing-client-id');
     }
     const gsiResult = await requestGsiToken(cid, 'select_account');
+    await waitForAuthStateReady();
     const currentUser = auth.currentUser;
     if (!isTokenUsableForAuth(null, currentUser?.uid ?? null, gsiResult.user.email?.trim().toLowerCase() || null, currentUser?.email ?? null)) {
       persistToken(null);
@@ -399,6 +406,7 @@ export const getAccessToken = async (): Promise<string | null> => {
     persistToken(null);
     return null;
   }
+  await waitForAuthStateReady();
   const currentUser = auth.currentUser;
   if (!isTokenUsableForAuth(
     cachedTokenUid,
@@ -427,6 +435,7 @@ export const ensureValidToken = async (
   interactive = false
 ): Promise<string | null> => {
   if (cachedAccessToken && !isTokenExpired()) {
+    await waitForAuthStateReady();
     const currentUser = auth.currentUser;
     if (isTokenUsableForAuth(
       cachedTokenUid,
