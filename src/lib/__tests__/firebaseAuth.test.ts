@@ -1,10 +1,16 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { requestGsiToken, ensureValidToken, googleSignOut, SCOPES, setCachedAccessToken } from '../firebaseAuth';
+import { requestGsiToken, ensureValidToken, googleSignOut, SCOPES, setCachedAccessToken, isTokenBoundToUser } from '../firebaseAuth';
 
 describe('firebaseAuth popup handling', () => {
   afterEach(() => {
     setCachedAccessToken(null);
     vi.unstubAllGlobals();
+  });
+
+  it('accepts a cached Drive token only for the Firebase user it was issued to', () => {
+    expect(isTokenBoundToUser('firebase-user-a', 'firebase-user-a')).toBe(true);
+    expect(isTokenBoundToUser('firebase-user-a', 'firebase-user-b')).toBe(false);
+    expect(isTokenBoundToUser(null, 'firebase-user-a')).toBe(false);
   });
 
   it('uses a single non-redundant Drive scope', () => {
