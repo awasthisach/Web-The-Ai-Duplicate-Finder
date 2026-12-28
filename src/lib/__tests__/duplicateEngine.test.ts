@@ -115,8 +115,8 @@ describe('SHA-256 verification revision provenance', () => {
 
     expect(nowUpdatedRemotely.contentHashModifiedTime).toBe('2026-12-01T00:00:00.000Z');
     const groups = findDuplicates([nowUpdatedRemotely, otherCurrentRevision]);
-    expect(groups).toHaveLength(1);
-    expect(groups[0].confirmed).toBe(false);
+    // The stale result must not match a current-revision hash or unlock a move.
+    expect(groups).toHaveLength(0);
     expect(getMovableDuplicateFileIds(groups).size).toBe(0);
   });
 });
