@@ -67,6 +67,8 @@ export function useDriveApp() {
   const vaultFilesRef = useRef<VaultFile[]>([]);
   const vaultMutationQueueRef = useRef<Promise<void>>(Promise.resolve());
   const [dbHydrated, setDbHydrated] = useState<boolean>(false);
+  const [vaultHydrated, setVaultHydrated] = useState<boolean>(false);
+  const [vaultHydrationFailed, setVaultHydrationFailed] = useState<boolean>(false);
 
   const [isGoogleConnected, setIsGoogleConnected] = useState<boolean>(false);
   const [isGoogleLoading, setIsGoogleLoading] = useState<boolean>(false);
@@ -178,10 +180,12 @@ export function useDriveApp() {
             }
           } catch {}
         }
+        setVaultHydrated(true);
       } catch (err) {
         console.warn('IndexedDB load failed:', err);
         if (!cancelled) {
-          showDriveToast('Local storage (IndexedDB) unavailable; changes will stay in memory.');
+          setVaultHydrationFailed(true);
+          showDriveToast('Local storage (IndexedDB) unavailable; Vault changes are blocked to protect saved notes.');
         }
       } finally {
         if (!cancelled) setDbHydrated(true);
@@ -813,8 +817,10 @@ export function useDriveApp() {
     update: (current: VaultFile[]) => VaultFile[]
   ): Promise<void> => {
     const operation = vaultMutationQueueRef.current.then(async () => {
-      if (!dbHydrated) {
-        throw new Error('Vault is still loading saved notes. Please wait a moment and try again.');
+      if (!vaultHydrated) {
+        throw new Error(vaultHydrationFailed
+          ? 'Saved Vault notes could not be loaded. Reload the app before changing Vault data.'
+          : 'Vault is still loading saved notes. Please wait a moment and try again.');
       }
       const nextVaultFiles = update(vaultFilesRef.current);
       await saveAppState('vault', nextVaultFiles);
@@ -823,7 +829,7 @@ export function useDriveApp() {
     });
     vaultMutationQueueRef.current = operation.catch(() => undefined);
     return operation;
-  }, [dbHydrated]);
+  }, [vaultHydrated, vaultHydrationFailed]);
 
   const handleAddVaultFile = async (newFile: VaultFile): Promise<void> => {
     await commitVaultFiles(current => [newFile, ...current]);
