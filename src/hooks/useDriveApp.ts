@@ -259,9 +259,15 @@ export function useDriveApp() {
               contentHash:
                 fetched.md5Checksum
                   ? `md5:${fetched.md5Checksum}`
-                  : unchanged && existing.contentHash?.startsWith('sha256:')
+                  : unchanged &&
+                      existing.contentHash?.startsWith('sha256:') &&
+                      existing.contentHashModifiedTime === fetched.modifiedTime
                     ? existing.contentHash
                     : fetched.contentHash,
+              contentHashModifiedTime:
+                unchanged && existing.contentHashModifiedTime === fetched.modifiedTime
+                  ? existing.contentHashModifiedTime
+                  : undefined,
             };
           });
 
@@ -716,11 +722,14 @@ export function useDriveApp() {
       let failed = 0;
 
       for (const file of targets) {
-        if (file.md5Checksum || file.contentHash?.startsWith('md5:') || file.contentHash?.startsWith('sha256:')) {
-          continue;
-        }
         if (file.mimeType === 'application/vnd.google-apps.shortcut') {
           skippedShortcuts++;
+          continue;
+        }
+        const hasCurrentSha256 =
+          file.contentHash?.startsWith('sha256:') &&
+          (!requiresLiveDriveHashVerification(file) || file.contentHashModifiedTime === file.modifiedTime);
+        if (file.md5Checksum || file.contentHash?.startsWith('md5:') || hasCurrentSha256) {
           continue;
         }
 
@@ -753,7 +762,14 @@ export function useDriveApp() {
 
       if (hashed.size > 0) {
         setFiles(prev =>
-          prev.map(f => (hashed.has(f.id) ? { ...f, contentHash: hashed.get(f.id)! } : f))
+          prev.map(f => {
+            if (!hashed.has(f.id)) return f;
+            return {
+              ...f,
+              contentHash: hashed.get(f.id)!,
+              contentHashModifiedTime: f.isGoogleDriveItem ? f.modifiedTime : undefined,
+            };
+          })
         );
         showDriveToast(
           `SHA-256 verified for ${hashed.size} file(s)${skippedShortcuts ? ` (${skippedShortcuts} shortcut(s) skipped)` : ''}${failed ? `, ${failed} failed` : ''}.`
