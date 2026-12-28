@@ -74,6 +74,22 @@ describe('searchFilesByKeyword', () => {
     expect(results).toHaveLength(1);
     expect(results[0].id).toBe('3');
   });
+
+  it('does not match short English concepts inside unrelated words', () => {
+    const paidFile = {
+      ...sampleFiles[0], id: 'paid', name: 'Paid invoice.pdf', tags: [],
+      description: 'Payment record', semanticSummary: 'Payment record', category: 'document' as const,
+    };
+    expect(searchFilesByKeyword([paidFile], 'ai')).toHaveLength(0);
+  });
+
+  it('does not match short Hindi concepts inside unrelated words', () => {
+    const policyFile = {
+      ...sampleFiles[0], id: 'policy', name: 'Sarkar policy.pdf', tags: [],
+      description: 'सरकार की नीति', semanticSummary: 'सरकार की नीति', category: 'document' as const,
+    };
+    expect(searchFilesByKeyword([policyFile], 'कर')).toHaveLength(0);
+  });
 });
 
 describe('mapMimeTypeToCategory', () => {

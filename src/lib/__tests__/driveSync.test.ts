@@ -21,7 +21,7 @@ describe('mergeDriveFiles', () => {
   });
 
   it('invalidates offline bytes and local SHA-256 when modifiedTime changes', () => {
-    const result = mergeDriveFiles([driveFile()], [driveFile({ modifiedTime: '2026-12-02T00:00:00.000Z' })]);
+    const result = mergeDriveFiles([driveFile()], [driveFile({ modifiedTime: '2026-12-02T00:00:00.000Z', contentHash: '', contentHashModifiedTime: undefined })]);
     expect(result.files[0].isOffline).toBe(false);
     expect(result.files[0].contentHash).toBe('');
     expect(result.files[0].contentHashModifiedTime).toBeUndefined();

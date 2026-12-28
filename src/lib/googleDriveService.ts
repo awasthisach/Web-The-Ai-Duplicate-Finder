@@ -548,8 +548,6 @@ export async function uploadFileToDrive(
   const delimiter = '\r\n--' + boundary + '\r\n';
   const closeDelim = '\r\n--' + boundary + '--';
 
-  const fileData = await file.arrayBuffer();
-
   const metadataPart =
     delimiter +
     'Content-Type: application/json; charset=UTF-8\r\n\r\n' +
@@ -561,13 +559,12 @@ export async function uploadFileToDrive(
 
   const enc = new TextEncoder();
   const part1 = enc.encode(metadataPart + mediaPartHeader);
-  const part2 = new Uint8Array(fileData);
   const part3 = enc.encode(closeDelim);
 
-  const fullBody = new Uint8Array(part1.length + part2.length + part3.length);
-  fullBody.set(part1, 0);
-  fullBody.set(part2, part1.length);
-  fullBody.set(part3, part1.length + part2.length);
+  // Keep the original File as a Blob part instead of copying the entire file into RAM.
+  const fullBody = new Blob([part1, file, part3], {
+    type: `multipart/related; boundary=${boundary}`,
+  });
 
   const res = await fetchWithBackoff(
     'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true&fields=id,name,mimeType,size,md5Checksum,modifiedTime,createdTime,webViewLink,thumbnailLink,iconLink,parents',

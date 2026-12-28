@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createGoogleDriveFolder,
   moveDriveFileToFolder,
+  uploadFileToDrive,
 } from '../googleDriveService';
 
 describe('Google Drive mutation safety', () => {
@@ -54,6 +55,24 @@ describe('Google Drive mutation safety', () => {
       name: 'Disposable integration-test folder',
       mimeType: 'application/vnd.google-apps.folder',
     });
+  });
+
+  it('uploads multipart content as Blob parts without copying the File into an ArrayBuffer', async () => {
+    const file = new File(['sample upload bytes'], 'sample.txt', { type: 'text/plain' });
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({
+        id: 'uploaded-1', name: 'sample.txt', mimeType: 'text/plain',
+        size: String(file.size), modifiedTime: '2026-12-28T00:00:00Z',
+        createdTime: '2026-12-28T00:00:00Z', parents: ['root'],
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const uploaded = await uploadFileToDrive('test-token', file);
+    expect(uploaded.id).toBe('uploaded-1');
+    const requestInit = fetchMock.mock.calls[0][1] as RequestInit;
+    expect(requestInit.body).toBeInstanceOf(Blob);
+    expect(await (requestInit.body as Blob).text()).toContain('sample upload bytes');
   });
 
   it('rejects an empty folder name without making a network request', async () => {

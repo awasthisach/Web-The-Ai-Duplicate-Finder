@@ -42,5 +42,8 @@
     "workbox-build": {
       "glob": "^15.0.15"
     }
+  },
+  "engines": {
+    "node": ">=24.12.0"
   }
 }
