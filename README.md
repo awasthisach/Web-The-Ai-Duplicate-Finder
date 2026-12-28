@@ -38,7 +38,7 @@ A local-first, privacy-focused client-side web app for **Google Drive** featurin
 ### 5. Client-Side Encrypted Note Vault
 - Encrypts notes directly in the browser using the **Web Crypto API**: **PBKDF2 (SHA-256, 310,000 iterations)** with random 16-byte salt and **AES-GCM 256-bit** with random 12-byte IV.
 - Full UTF-8 / Devanagari support, a **12-character minimum for new passphrases**, backward-compatible decryption of existing vault entries, and in-place **Decrypt / View / Hide**.
-- Passphrases are never stored. New v2 notes encrypt the body and identifying metadata (title, category, tags, description, and size) together in one AES-GCM payload. Existing v1 AES-GCM notes remain readable but keep their historical plaintext metadata; no automatic migration is performed. Pre-AES-GCM Base64 legacy entries are not encrypted at rest. See [SECURITY.md](SECURITY.md).
+- Passphrases are never stored. New v2 notes encrypt the body and identifying metadata (title, category, tags, description, size, and creation time) together in one AES-GCM payload. Older v1 AES-GCM and pre-AES-GCM Base64 entries remain readable and are labelled as legacy; their historical metadata remains plaintext until the user explicitly migrates each unlocked note. Migration requires a confirmed new passphrase and persists the encrypted replacement before replacing the old record. Pre-AES-GCM Base64 note bodies are not encrypted at rest until migrated. See [SECURITY.md](SECURITY.md).
 
 ---
 
