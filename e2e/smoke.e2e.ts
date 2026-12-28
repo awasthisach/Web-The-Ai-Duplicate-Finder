@@ -1,6 +1,23 @@
 import { expect, test } from '@playwright/test';
 import type { DriveFile } from '../src/types';
 
+async function waitForAppStatePersistence(page: import('@playwright/test').Page) {
+  await page.waitForFunction(async () => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('DriveSemanticAppDB', 1);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const files = await new Promise<unknown>(resolve => {
+      const request = db.transaction('appState', 'readonly').objectStore('appState').get('files');
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => resolve(null);
+    });
+    db.close();
+    return Array.isArray(files) && files.length > 0;
+  }, undefined, { timeout: 10000 });
+}
+
 test('boots the dashboard and searches Hindi terms', async ({ page }) => {
   await page.goto('/');
 
@@ -43,6 +60,7 @@ test('encrypts and decrypts a Unicode vault note and enforces the passphrase min
 
 test('keeps name-and-size duplicate candidates blocked from selection and moving', async ({ page }) => {
   await page.goto('/');
+  await waitForAppStatePersistence(page);
 
   const duplicateFiles: DriveFile[] = ['candidate-a', 'candidate-b'].map(id => ({
     id,
@@ -107,6 +125,7 @@ test('keeps name-and-size duplicate candidates blocked from selection and moving
 
 test('shows only files whose offline bytes exist in IndexedDB', async ({ page }) => {
   await page.goto('/');
+  await waitForAppStatePersistence(page);
 
   const offlineFiles: DriveFile[] = [
     {
