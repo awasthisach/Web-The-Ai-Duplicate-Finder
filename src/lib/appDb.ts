@@ -41,10 +41,6 @@ function openAppDB(): Promise<IDBDatabase> {
       dbPromise = null;
       reject(req.error);
     };
-    req.onblocked = () => {
-      dbPromise = null;
-      reject(new Error('IndexedDB upgrade is blocked by another open tab.'));
-    };
   });
   return dbPromise;
 }
