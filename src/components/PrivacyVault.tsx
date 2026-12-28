@@ -150,6 +150,12 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
   };
 
   const handleHide = (id: string) => {
+    if (migrationTargetId === id) {
+      setMigrationTargetId(null);
+      setMigrationPassphrase('');
+      setMigrationConfirmPassphrase('');
+      setMigrationError(null);
+    }
     setDecryptedMetadata(prev => {
       const next = { ...prev };
       delete next[id];
