@@ -1,5 +1,16 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { auth, requestGsiToken, ensureValidToken, googleSignOut, SCOPES, setCachedAccessToken, isTokenBoundToUser, isTokenUsableForAuth } from '../firebaseAuth';
+import {
+  auth,
+  requestGsiToken,
+  ensureValidToken,
+  googleSignOut,
+  signInWithGsi,
+  getAccessToken,
+  SCOPES,
+  setCachedAccessToken,
+  isTokenBoundToUser,
+  isTokenUsableForAuth,
+} from '../firebaseAuth';
 
 describe('firebaseAuth popup handling', () => {
   afterEach(() => {
@@ -114,6 +125,72 @@ describe('firebaseAuth popup handling', () => {
     expect(initTokenClient).toHaveBeenCalledTimes(1);
   });
 
+  it('rejects a GIS token for a different Google account and clears it', async () => {
+    vi.spyOn(auth, 'currentUser', 'get').mockReturnValue({
+      uid: 'firebase-user-active',
+      email: 'active@example.com',
+    } as any);
+
+    let capturedConfig: any;
+    const requestAccessToken = vi.fn(() => {
+      void capturedConfig.callback({ access_token: 'token-for-other-account', expires_in: 3600 });
+    });
+    vi.stubGlobal('window', {
+      google: {
+        accounts: {
+          oauth2: {
+            initTokenClient: vi.fn(config => {
+              capturedConfig = config;
+              return { requestAccessToken };
+            }),
+          },
+        },
+      },
+    });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(
+      JSON.stringify({ email: 'other@example.com' }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    )));
+
+    await expect(signInWithGsi()).rejects.toMatchObject({ code: 'auth/account-mismatch' });
+    await expect(getAccessToken()).resolves.toBeNull();
+    expect(requestAccessToken).toHaveBeenCalledTimes(1);
+  });
+
+  it('accepts a GIS token when its verified email matches the active Firebase account', async () => {
+    vi.spyOn(auth, 'currentUser', 'get').mockReturnValue({
+      uid: 'firebase-user-active',
+      email: 'ACTIVE@example.com',
+    } as any);
+
+    let capturedConfig: any;
+    const requestAccessToken = vi.fn(() => {
+      void capturedConfig.callback({ access_token: 'token-for-active-account', expires_in: 3600 });
+    });
+    vi.stubGlobal('window', {
+      google: {
+        accounts: {
+          oauth2: {
+            initTokenClient: vi.fn(config => {
+              capturedConfig = config;
+              return { requestAccessToken };
+            }),
+          },
+        },
+      },
+    });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(
+      JSON.stringify({ email: 'active@example.com', name: 'Active User' }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    )));
+
+    await expect(signInWithGsi()).resolves.toMatchObject({
+      accessToken: 'token-for-active-account',
+      user: { email: 'active@example.com' },
+    });
+    await expect(getAccessToken()).resolves.toBe('token-for-active-account');
+  });
+
   it('reports OAuth revocation failure instead of silently claiming success', async () => {
     setCachedAccessToken('test-access-token', 3600);
     const fetchMock = vi.fn().mockResolvedValue(new Response('temporarily unavailable', { status: 503 }));
@@ -125,5 +202,4 @@ describe('firebaseAuth popup handling', () => {
       expect.objectContaining({ method: 'POST' })
     );
   });
-
 });
