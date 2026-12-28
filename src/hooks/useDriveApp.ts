@@ -778,7 +778,7 @@ export function useDriveApp() {
           const cachedBlob = await getOfflineBlob(file.id);
           if (cachedBlob) {
             const hex = await computeSha256Hex(await cachedBlob.arrayBuffer());
-            hashed.set(file.id, `sha256:${hex}`);
+            hashed.set(file.id, createHashVerificationUpdate(file, `sha256:${hex}`));
           } else {
             failed++;
           }
