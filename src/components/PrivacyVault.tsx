@@ -9,7 +9,7 @@ import { migrateVaultNoteToV2 } from '../lib/vaultMigration';
 interface PrivacyVaultProps {
   vaultFiles: VaultFile[];
   onAddVaultFile: (file: VaultFile) => Promise<void>;
-  onDeleteVaultFile: (id: string) => void;
+  onDeleteVaultFile: (id: string) => Promise<void>;
   onUpdateVaultFile: (file: VaultFile) => Promise<void>;
 }
 
@@ -38,6 +38,8 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
   const [migrationTargetId, setMigrationTargetId] = useState<string | null>(null);
   const [migrationBusy, setMigrationBusy] = useState(false);
   const [migrationError, setMigrationError] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -169,14 +171,22 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
     });
   };
 
-  const handleDelete = (id: string) => {
-    handleHide(id);
-    if (activeDecryptId === id) {
-      setActiveDecryptId(null);
-      setUnlockPassphrase('');
-      setDecryptError(null);
+  const handleDelete = async (id: string) => {
+    setDeleteError(null);
+    setIsDeleting(true);
+    try {
+      await onDeleteVaultFile(id);
+      handleHide(id);
+      if (activeDecryptId === id) {
+        setActiveDecryptId(null);
+        setUnlockPassphrase('');
+        setDecryptError(null);
+      }
+    } catch (err: any) {
+      setDeleteError(err?.message || 'Could not delete this Vault note from local storage.');
+    } finally {
+      setIsDeleting(false);
     }
-    onDeleteVaultFile(id);
   };
 
   return (
@@ -271,6 +281,9 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
         </form>
       )}
 
+      {deleteError && (
+        <p className="text-xs text-rose-600 dark:text-rose-400">{deleteError}</p>
+      )}
       <div className="space-y-2">
         {vaultFiles.length === 0 ? (
           <div className="text-center py-12 border border-dashed border-zinc-200 dark:border-zinc-800 rounded-2xl">
@@ -339,8 +352,8 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
                     )}
                     <button
                       type="button"
-                      disabled={migrationBusy}
-                      onClick={() => handleDelete(vf.id)}
+                      disabled={migrationBusy || isDeleting}
+                      onClick={() => { void handleDelete(vf.id); }}
                       className="p-1.5 rounded-lg text-zinc-400 hover:text-rose-600"
                       title="Delete note"
                     >
