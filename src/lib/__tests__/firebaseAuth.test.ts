@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { requestGsiToken, ensureValidToken, googleSignOut, SCOPES, setCachedAccessToken, isTokenBoundToUser } from '../firebaseAuth';
+import { requestGsiToken, ensureValidToken, googleSignOut, SCOPES, setCachedAccessToken, isTokenBoundToUser, isTokenUsableForAuth } from '../firebaseAuth';
 
 describe('firebaseAuth popup handling', () => {
   afterEach(() => {
@@ -11,6 +11,16 @@ describe('firebaseAuth popup handling', () => {
     expect(isTokenBoundToUser('firebase-user-a', 'firebase-user-a')).toBe(true);
     expect(isTokenBoundToUser('firebase-user-a', 'firebase-user-b')).toBe(false);
     expect(isTokenBoundToUser(null, 'firebase-user-a')).toBe(false);
+  });
+
+  it('rejects cached tokens that do not belong to the active Google account', () => {
+    expect(isTokenUsableForAuth('uid-a', 'uid-a', null, 'a@example.com')).toBe(true);
+    expect(isTokenUsableForAuth('uid-a', 'uid-b', null, 'a@example.com')).toBe(false);
+    expect(isTokenUsableForAuth('uid-a', null, null, null)).toBe(false);
+    expect(isTokenUsableForAuth(null, null, null, null)).toBe(true);
+    expect(isTokenUsableForAuth(null, 'uid-a', 'a@example.com', 'A@example.com')).toBe(true);
+    expect(isTokenUsableForAuth(null, 'uid-a', 'b@example.com', 'a@example.com')).toBe(false);
+    expect(isTokenUsableForAuth(null, 'uid-a', null, 'a@example.com')).toBe(false);
   });
 
   it('uses a single non-redundant Drive scope', () => {
