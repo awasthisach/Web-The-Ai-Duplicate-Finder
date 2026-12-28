@@ -29,6 +29,8 @@ export interface DriveFile {
   isOffline: boolean;
   isEncrypted: boolean;
   contentHash: string;
+  /** Modified time associated with a locally computed SHA-256 of a Drive file. */
+  contentHashModifiedTime?: string;
   md5Checksum?: string;
   tags: string[];
   semanticSummary: string;
