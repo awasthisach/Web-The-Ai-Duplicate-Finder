@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { DriveFile, FolderItem, VaultFile, AppTab, UserProfile } from '../types';
-import { INITIAL_DEMO_FILES, INITIAL_FOLDERS } from '../lib/demoData';
+import { INITIAL_DEMO_FILES, INITIAL_FOLDERS, DEMO_FILE_IDS, DEMO_FOLDER_IDS } from '../lib/demoData';
+import { mergeDriveFiles } from '../lib/driveSync';
 import {
   googleSignIn,
   signInWithGsi,
@@ -267,40 +268,19 @@ export function useDriveApp() {
           listSharedDrives(token),
         ]);
 
-        // Merge fetched Drive files with local files while keeping verified offline flags and local hashes.
-        // Authoritative Drive `parents` always win on sync.
-        setFiles(prev => {
-          const prevDriveMap = new Map<string, DriveFile>();
-          const nonDriveFiles: DriveFile[] = [];
-          for (const f of prev) {
-            if (f.isGoogleDriveItem) prevDriveMap.set(f.id, f);
-            else nonDriveFiles.push(f);
+        // Purge offline snapshots when their Drive revision changes or disappears.
+        const { staleOfflineIds } = mergeDriveFiles(files, fetchedFiles);
+        if (staleOfflineIds.length > 0) {
+          try {
+            await removeOfflineBlobs(staleOfflineIds);
+          } catch (cacheError) {
+            console.warn('Could not purge stale offline Drive snapshots:', cacheError);
+            showDriveToast('Some outdated offline cache entries could not be removed. They are no longer marked available offline.');
           }
+        }
 
-          const mergedDrive = fetchedFiles.map(fetched => {
-            const existing = prevDriveMap.get(fetched.id);
-            if (!existing) return fetched;
-            const unchanged = existing.modifiedTime === fetched.modifiedTime;
-            return {
-              ...fetched,
-              isOffline: existing.isOffline,
-              contentHash:
-                fetched.md5Checksum
-                  ? `md5:${fetched.md5Checksum}`
-                  : unchanged &&
-                      existing.contentHash?.startsWith('sha256:') &&
-                      existing.contentHashModifiedTime === fetched.modifiedTime
-                    ? existing.contentHash
-                    : fetched.contentHash,
-              contentHashModifiedTime:
-                unchanged && existing.contentHashModifiedTime === fetched.modifiedTime
-                  ? existing.contentHashModifiedTime
-                  : undefined,
-            };
-          });
-
-          return [...mergedDrive, ...nonDriveFiles];
-        });
+        // Drive metadata, offline flags, and local hashes are merged by revision.
+        setFiles(prev => mergeDriveFiles(prev, fetchedFiles).files);
 
         if (fetchedFolders !== null) {
           setFolders(fetchedFolders);
@@ -333,7 +313,7 @@ export function useDriveApp() {
         setIsGoogleLoading(false);
       }
     },
-    [driveCorpus, driveFileTypeFilter, googleAccessToken, sharedDriveId, showDriveToast]
+    [driveCorpus, driveFileTypeFilter, files, googleAccessToken, sharedDriveId, showDriveToast]
   );
 
   useEffect(() => {
@@ -344,6 +324,8 @@ export function useDriveApp() {
   useEffect(() => {
     const unsubscribe = initAuth(
       async (user, token) => {
+        setFiles(prev => prev.filter(file => !DEMO_FILE_IDS.has(file.id)));
+        setFolders(prev => prev.filter(folder => !DEMO_FOLDER_IDS.has(folder.id)));
         setIsGoogleConnected(true);
         setGoogleAccessToken(token);
         setUserProfile({
@@ -378,6 +360,8 @@ export function useDriveApp() {
         return;
       }
 
+      setFiles(prev => prev.filter(file => !DEMO_FILE_IDS.has(file.id)));
+      setFolders(prev => prev.filter(folder => !DEMO_FOLDER_IDS.has(folder.id)));
       setIsGoogleConnected(true);
       setGoogleAccessToken(res.accessToken);
       setUserProfile({
@@ -411,6 +395,8 @@ export function useDriveApp() {
         return;
       }
 
+      setFiles(prev => prev.filter(file => !DEMO_FILE_IDS.has(file.id)));
+      setFolders(prev => prev.filter(folder => !DEMO_FOLDER_IDS.has(folder.id)));
       setIsGoogleConnected(true);
       setGoogleAccessToken(res.accessToken);
       setUserProfile({
@@ -470,7 +456,11 @@ export function useDriveApp() {
 
   // Demo Drive (no external URLs, preserves local user uploads)
   const handleConnectDemoDrive = () => {
-    setIsGoogleConnected(true);
+    if (googleAccessToken || isGoogleConnected) {
+      showDriveToast('Sign out of the real Google Drive account before switching to Demo Drive.');
+      return;
+    }
+    setIsGoogleConnected(false);
     setGoogleAccessToken(null);
     setUserProfile({
       displayName: 'Demo Workspace User',

@@ -69,7 +69,7 @@ export const INITIAL_DEMO_FILES: DriveFile[] = [
     tags: ['python', 'neural', 'embeddings', 'algorithms', 'code'],
     semanticSummary: 'Python vector calculation pipeline utilizing cosine similarity, nearest neighbor indexing, and batch embeddings normalization.',
     starred: false,
-    isGoogleDriveItem: false,
+    isGoogleDriveItem: true,
     description: 'Core embedding generator script and dimensional vector utilities.',
   },
   {
@@ -111,7 +111,10 @@ export const INITIAL_DEMO_FILES: DriveFile[] = [
 ];
 
 export const INITIAL_FOLDERS: FolderItem[] = [
-  { id: 'f-1', name: 'Financial Records', fileCount: 1 },
-  { id: 'f-2', name: 'Engineering & AI', fileCount: 2 },
-  { id: 'f-3', name: 'Marketing & Brand', fileCount: 1 },
+  { id: 'f-1', name: 'Financial Records', fileCount: 1, isGoogleDriveFolder: true },
+  { id: 'f-2', name: 'Engineering & AI', fileCount: 2, isGoogleDriveFolder: true },
+  { id: 'f-3', name: 'Marketing & Brand', fileCount: 1, isGoogleDriveFolder: true },
 ];
+
+export const DEMO_FILE_IDS = new Set(INITIAL_DEMO_FILES.map(file => file.id));
+export const DEMO_FOLDER_IDS = new Set(INITIAL_FOLDERS.map(folder => folder.id));

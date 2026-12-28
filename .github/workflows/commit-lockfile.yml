@@ -8,7 +8,7 @@ on:
     branches: [main, master]
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: commit-lockfile
@@ -17,28 +17,30 @@ concurrency:
 jobs:
   lockfile:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 24
 
       - name: Generate package-lock.json
         run: npm install --package-lock-only --no-audit --no-fund
 
-      - name: Commit if changed
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add package-lock.json
-          if git diff --staged --quiet; then
-            echo "package-lock.json unchanged"
-          else
-            git commit -m "Add/update package-lock.json for reproducible npm ci"
-            git push
-          fi
+      - name: Create lockfile update pull request
+        uses: peter-evans/create-pull-request@v7
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          branch: automation/update-package-lock
+          delete-branch: true
+          add-paths: package-lock.json
+          commit-message: "chore: update package lockfile"
+          title: "chore: update package lockfile"
+          body: "Automated lockfile refresh. Review and merge through the normal pull-request checks."

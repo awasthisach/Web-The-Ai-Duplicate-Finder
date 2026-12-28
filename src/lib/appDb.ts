@@ -39,7 +39,11 @@ function openAppDB(): Promise<IDBDatabase> {
     };
     req.onerror = () => {
       dbPromise = null;
-      reject(req.error);
+      reject(req.error || new Error('Could not open app database'));
+    };
+    req.onblocked = () => {
+      dbPromise = null;
+      reject(new Error('App database upgrade is blocked by another tab. Close older app tabs and reload.'));
     };
   });
   return dbPromise;
