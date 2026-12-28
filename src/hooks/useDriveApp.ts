@@ -191,14 +191,13 @@ export function useDriveApp() {
           }
         }
         setVaultHydrated(true);
+        setDbHydrated(true);
       } catch (err) {
         console.warn('IndexedDB load failed:', err);
         if (!cancelled) {
           setVaultHydrationFailed(true);
-          showDriveToast('Local storage (IndexedDB) unavailable; Vault changes are blocked to protect saved notes.');
+          showDriveToast('Local storage (IndexedDB) unavailable; local writes are blocked until the app reloads successfully.');
         }
-      } finally {
-        if (!cancelled) setDbHydrated(true);
       }
     })();
 
