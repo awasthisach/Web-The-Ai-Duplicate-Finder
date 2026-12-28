@@ -318,6 +318,14 @@ export const signInWithGsi = async (): Promise<{
       throw makeAuthError('Google OAuth Client ID is not configured.', 'auth/missing-client-id');
     }
     const gsiResult = await requestGsiToken(cid, 'select_account');
+    const currentUser = auth.currentUser;
+    if (!isTokenUsableForAuth(null, currentUser?.uid ?? null, gsiResult.user.email?.trim().toLowerCase() || null, currentUser?.email ?? null)) {
+      persistToken(null);
+      throw makeAuthError(
+        'The selected Google account does not match the active Firebase account. Sign out first or select the same account.',
+        'auth/account-mismatch'
+      );
+    }
     persistToken(gsiResult.accessToken, 3600, undefined, gsiResult.user.email || undefined);
     return gsiResult;
   } catch (gsiErr: any) {
@@ -413,6 +421,11 @@ export const ensureValidToken = async (
   }
   try {
     const res = await requestGsiToken(cid, '');
+    const currentUser = auth.currentUser;
+    if (!isTokenUsableForAuth(cachedTokenUid, currentUser?.uid ?? null, cachedTokenEmail, currentUser?.email ?? null)) {
+      persistToken(null);
+      return null;
+    }
     return res.accessToken;
   } catch {
     return null;
