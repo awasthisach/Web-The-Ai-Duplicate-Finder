@@ -34,7 +34,8 @@ export function mergeDriveFiles(previousFiles: DriveFile[], fetchedFiles: DriveF
         fetched.md5Checksum
           ? `md5:${fetched.md5Checksum}`
           : unchanged &&
-              existing.contentHash?.startsWith('sha256:') &&
+              (existing.contentHash?.startsWith('sha256:') ||
+                existing.contentHash?.startsWith('export-sha256:')) &&
               existing.contentHashModifiedTime === fetched.modifiedTime
             ? existing.contentHash
             : fetched.contentHash,

@@ -35,6 +35,12 @@ export interface DriveFile {
   tags: string[];
   semanticSummary: string;
   starred: boolean;
+  ownedByMe?: boolean;
+  imageMediaMetadata?: {
+    width?: number;
+    height?: number;
+    time?: string;
+  };
   webViewLink?: string;
   thumbnailLink?: string;
   iconLink?: string;
@@ -47,6 +53,19 @@ export interface DriveFile {
     emailAddress?: string;
     photoLink?: string;
   }>;
+}
+
+export interface MoveLogEntry {
+  id?: number;
+  batchId?: string;
+  fileId: string;
+  fileName: string;
+  fromParents: string[];
+  toParentId: string;
+  actualParents?: string[];
+  status?: 'pending' | 'committed' | 'cleanup_pending';
+  timestamp: string;
+  isGoogleDriveItem?: boolean;
 }
 
 export interface FolderItem {

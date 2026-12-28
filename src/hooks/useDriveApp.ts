@@ -16,6 +16,8 @@ import {
   getMyDriveRootId,
   createGoogleDriveFolder,
   moveDriveFileToFolder,
+  moveDriveFileWithLog,
+  undoLastMove,
   uploadFileToDrive,
   toggleStarInDrive,
   downloadDriveFileBytes,
@@ -24,9 +26,17 @@ import {
   DriveCorpus,
   SharedDriveInfo,
 } from '../lib/googleDriveService';
+import { isGoogleWorkspaceNative } from '../lib/duplicateEngine';
 import { computeSha256Hex } from '../lib/vaultCrypto';
 import { getOfflineBlob, saveOfflineBlob, removeOfflineBlob, removeOfflineBlobs } from '../lib/offlineCache';
-import { loadAppState, saveAppState } from '../lib/appDb';
+import {
+  loadAppState,
+  saveAppState,
+  addMoveLogEntries,
+  getLastMoveBatch,
+  hasMoveLogEntries,
+  removeMoveLogEntries,
+} from '../lib/appDb';
 import { createHashVerificationUpdate, requiresLiveDriveHashVerification } from '../lib/duplicateVerification';
 import { createUniqueId } from '../lib/uniqueId';
 
@@ -98,6 +108,8 @@ export function useDriveApp() {
   const [previewFile, setPreviewFile] = useState<DriveFile | null>(null);
   const [moveTargetFiles, setMoveTargetFiles] = useState<DriveFile[]>([]);
   const [verifyBusy, setVerifyBusy] = useState<boolean>(false);
+  const [canUndoMove, setCanUndoMove] = useState<boolean>(false);
+  const [undoBusy, setUndoBusy] = useState<boolean>(false);
 
   const [syncStats, setSyncStats] = useState<{
     status: string;
@@ -229,6 +241,20 @@ export function useDriveApp() {
   // Vault mutations persist transactionally through commitVaultFiles. Do not add
   // a second state-driven writer here: it could race the serialized queue and
   // overwrite a newer committed record list with an older render snapshot.
+
+  useEffect(() => {
+    let active = true;
+    hasMoveLogEntries()
+      .then(has => {
+        if (active) setCanUndoMove(has);
+      })
+      .catch(() => {
+        if (active) setCanUndoMove(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Sync Google Drive files (including real md5Checksum) and folders
   const handleSyncGoogleDrive = useCallback(
@@ -567,6 +593,12 @@ export function useDriveApp() {
       return;
     }
 
+    const batchId =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `batch-${Date.now()}`;
+    const timestamp = new Date().toISOString();
+
     if (token && driveTargets.length > 0) {
       let resolvedParentId = targetFolderId;
       if (!resolvedParentId) {
@@ -582,24 +614,59 @@ export function useDriveApp() {
       }
 
       const updatedParentsMap = new Map<string, string[]>();
+      const localLogEntries: Array<{
+        batchId: string;
+        fileId: string;
+        fileName: string;
+        fromParents: string[];
+        toParentId: string;
+        actualParents?: string[];
+        status: 'committed';
+        timestamp: string;
+        isGoogleDriveItem: boolean;
+      }> = [];
       let failCount = 0;
+      let logWarningCount = 0;
 
       for (const file of driveTargets) {
         try {
-          const result = await moveDriveFileToFolder(
-            token,
-            file.id,
-            resolvedParentId,
-            file.parents || []
-          );
+          const fromParents = Array.isArray(file.parents) ? [...file.parents] : [];
+          const result = await moveDriveFileWithLog(token, {
+            batchId,
+            fileId: file.id,
+            fileName: file.name,
+            newParentId: resolvedParentId,
+            oldParents: fromParents,
+            timestamp,
+          });
           updatedParentsMap.set(file.id, result.parents);
+          setCanUndoMove(true);
+          if (result.logWarning) {
+            logWarningCount++;
+            console.warn(`Move log warning for ${file.name}:`, result.logWarning);
+          }
         } catch (err: any) {
           console.warn(`Move failed for ${file.name}:`, err);
           failCount++;
         }
       }
 
-      const localTargetIds = new Set(targets.filter(f => !f.isGoogleDriveItem).map(f => f.id));
+      const localTargets = targets.filter(f => !f.isGoogleDriveItem);
+      const localTargetIds = new Set(localTargets.map(f => f.id));
+      for (const localFile of localTargets) {
+        localLogEntries.push({
+          batchId,
+          fileId: localFile.id,
+          fileName: localFile.name,
+          fromParents: Array.isArray(localFile.parents) ? [...localFile.parents] : [],
+          toParentId: targetFolderId || '',
+          actualParents: targetFolderId ? [targetFolderId] : [],
+          status: 'committed',
+          timestamp,
+          isGoogleDriveItem: false,
+        });
+      }
+
       setFiles(prev =>
         prev.map(f => {
           const nextParents = updatedParentsMap.get(f.id);
@@ -613,22 +680,148 @@ export function useDriveApp() {
         })
       );
 
-      const movedCount = updatedParentsMap.size + localTargetIds.size;
-      if (failCount > 0) {
-        showDriveToast(`Moved ${movedCount} file(s); ${failCount} failed on Google Drive.`);
-      } else {
-        showDriveToast(`Moved ${movedCount} file(s) on Google Drive.`);
+      if (localLogEntries.length > 0) {
+        await addMoveLogEntries(localLogEntries)
+          .then(() => setCanUndoMove(true))
+          .catch(err => {
+            logWarningCount++;
+            console.warn('Failed to persist local move log:', err);
+          });
       }
+
+      const movedCount = updatedParentsMap.size + localTargetIds.size;
+      const parts = [`Moved ${movedCount} file(s) on Google Drive`];
+      if (failCount > 0) parts.push(`${failCount} failed`);
+      if (logWarningCount > 0) {
+        parts.push(`${logWarningCount} Undo log warning(s) — pending record retained for recovery`);
+      }
+      showDriveToast(parts.join('; ') + '.');
       return;
     }
 
     // Demo / local-only mode
+    const localLogEntries = targets.map(f => ({
+      batchId,
+      fileId: f.id,
+      fileName: f.name,
+      fromParents: Array.isArray(f.parents) ? [...f.parents] : [],
+      toParentId: targetFolderId || '',
+      actualParents: targetFolderId ? [targetFolderId] : [],
+      status: 'committed' as const,
+      timestamp,
+      isGoogleDriveItem: false,
+    }));
     setFiles(prev =>
       prev.map(f =>
         idSet.has(f.id) ? { ...f, parents: targetFolderId ? [targetFolderId] : [] } : f
       )
     );
+    if (localLogEntries.length > 0) {
+      await addMoveLogEntries(localLogEntries)
+        .then(() => setCanUndoMove(true))
+        .catch(err => {
+          console.warn('Failed to persist local move log:', err);
+          showDriveToast(`Moved ${fileIds.length} file(s) locally, but Undo log write failed.`);
+        });
+    }
     showDriveToast(`Moved ${fileIds.length} file(s) (Demo/local mode).`);
+  };
+
+  const handleUndoLastMove = async () => {
+    if (undoBusy) return;
+    setUndoBusy(true);
+    try {
+      const batch = await getLastMoveBatch();
+      if (batch.length === 0) {
+        setCanUndoMove(false);
+        showDriveToast('No previous move to undo.');
+        return;
+      }
+
+      const hasDriveItems = batch.some(entry => entry.isGoogleDriveItem !== false);
+      if (!hasDriveItems) {
+        const restoreMap = new Map<string, string[]>();
+        const idsToRemove: number[] = [];
+        for (const entry of batch) {
+          restoreMap.set(entry.fileId, [...(entry.fromParents || [])]);
+          if (typeof entry.id === 'number') idsToRemove.push(entry.id);
+        }
+        setFiles(prev =>
+          prev.map(f =>
+            restoreMap.has(f.id) ? { ...f, parents: restoreMap.get(f.id)! } : f
+          )
+        );
+        try {
+          await removeMoveLogEntries(idsToRemove);
+          showDriveToast(`Undid move for ${restoreMap.size} file(s) (Demo/local mode).`);
+        } catch (cleanupErr: any) {
+          showDriveToast(
+            `Undid move locally for ${restoreMap.size} file(s), but log cleanup failed: ${cleanupErr?.message || 'Storage error'}`
+          );
+        }
+        return;
+      }
+
+      const token = await ensureValidToken();
+      if (!token) {
+        showDriveToast('Sign in expired. Please reconnect Google Drive to undo the last move.');
+        return;
+      }
+
+      const result = await undoLastMove(token);
+      if (result.busy) {
+        showDriveToast('Another tab or action is already running Undo. Please wait and try again.');
+        return;
+      }
+
+      const restoreMap = new Map<string, string[]>(Object.entries(result.updatedParents));
+      const localIdsToRemove: number[] = [];
+      for (const localEntry of result.skippedLocal) {
+        restoreMap.set(localEntry.fileId, [...(localEntry.fromParents || [])]);
+        if (typeof localEntry.id === 'number') localIdsToRemove.push(localEntry.id);
+      }
+      let localCleanupErrors = 0;
+      if (localIdsToRemove.length > 0) {
+        await removeMoveLogEntries(localIdsToRemove).catch(() => {
+          localCleanupErrors++;
+        });
+      }
+
+      if (restoreMap.size > 0) {
+        setFiles(prev =>
+          prev.map(f =>
+            restoreMap.has(f.id) ? { ...f, parents: restoreMap.get(f.id)! } : f
+          )
+        );
+      }
+
+      const parts: string[] = [];
+      const undoneCount = result.undone.length + result.skippedLocal.length;
+      if (undoneCount > 0) parts.push(`Undid ${undoneCount} file(s)`);
+      if (result.alreadyRestored.length > 0) {
+        parts.push(`reconciled ${result.alreadyRestored.length} already-restored file(s)`);
+      }
+      if (result.drifted.length > 0) {
+        parts.push(
+          `${result.drifted.length} skipped (moved externally on Drive — Undo log kept)`
+        );
+      }
+      if (result.cleanupFailed.length + localCleanupErrors > 0) {
+        parts.push(
+          `${result.cleanupFailed.length + localCleanupErrors} log cleanup warning(s)`
+        );
+      }
+      if (result.failed.length > 0) {
+        parts.push(`${result.failed.length} failed and remain in the undo log`);
+      }
+      showDriveToast(parts.length > 0 ? parts.join('; ') + '.' : 'No changes made.');
+    } catch (err: any) {
+      console.warn('Undo last move error:', err);
+      showDriveToast(`Could not undo last move: ${err?.message || 'Drive API error'}`);
+    } finally {
+      setCanUndoMove(await hasMoveLogEntries().catch(() => false));
+      setUndoBusy(false);
+    }
   };
 
   const handleToggleStar = async (id: string) => {
@@ -694,13 +887,19 @@ export function useDriveApp() {
         const blob = new Blob([bytes], { type: contentType });
         await saveOfflineBlob(target.id, blob);
         const shaHex = await computeSha256Hex(bytes);
+        const hashPrefix = isGoogleWorkspaceNative(target.mimeType) ? 'export-sha256' : 'sha256';
+        const verification = target.md5Checksum
+          ? null
+          : createHashVerificationUpdate(target, `${hashPrefix}:${shaHex}`);
         setFiles(prev =>
           prev.map(f =>
             f.id === id
               ? {
                   ...f,
                   isOffline: true,
-                  contentHash: f.md5Checksum ? f.contentHash : `sha256:${shaHex}`,
+                  ...(verification && !f.md5Checksum && f.modifiedTime === target.modifiedTime
+                    ? verification
+                    : {}),
                 }
               : f
           )
@@ -730,8 +929,9 @@ export function useDriveApp() {
   };
 
   /**
-   * Computes real SHA-256 checksums for candidate files by downloading/exporting bytes
-   * (or reading cached offline blobs). Skips Google Drive shortcuts (no bytes).
+   * Computes real SHA-256 checksums for binary files (or `export-sha256:` for exported
+   * Google Workspace docs, which remain unconfirmed candidates). Skips Drive shortcuts.
+   * For live Drive files, always downloads fresh bytes — never hashes a stale offline snapshot.
    */
   const handleVerifyHashes = async (fileIds: string[]) => {
     if (fileIds.length === 0) return;
@@ -744,6 +944,7 @@ export function useDriveApp() {
       const idSet = new Set(fileIds);
       const targets = files.filter(f => idSet.has(f.id));
       const hashed = new Map<string, ReturnType<typeof createHashVerificationUpdate>>();
+      let exportedCount = 0;
       let skippedShortcuts = 0;
       let failed = 0;
 
@@ -753,11 +954,16 @@ export function useDriveApp() {
           continue;
         }
         const hasCurrentSha256 =
-          file.contentHash?.startsWith('sha256:') &&
-          (!requiresLiveDriveHashVerification(file) || file.contentHashModifiedTime === file.modifiedTime);
+          (file.contentHash?.startsWith('sha256:') ||
+            file.contentHash?.startsWith('export-sha256:')) &&
+          (!requiresLiveDriveHashVerification(file) ||
+            file.contentHashModifiedTime === file.modifiedTime);
         if (file.md5Checksum || file.contentHash?.startsWith('md5:') || hasCurrentSha256) {
           continue;
         }
+
+        const isWorkspace = isGoogleWorkspaceNative(file.mimeType);
+        const prefix = isWorkspace ? 'export-sha256' : 'sha256';
 
         try {
           if (requiresLiveDriveHashVerification(file)) {
@@ -769,14 +975,16 @@ export function useDriveApp() {
             }
             const { bytes } = await downloadDriveFileBytes(token, file.id, file.mimeType);
             const hex = await computeSha256Hex(bytes);
-            hashed.set(file.id, createHashVerificationUpdate(file, `sha256:${hex}`));
+            hashed.set(file.id, createHashVerificationUpdate(file, `${prefix}:${hex}`));
+            if (isWorkspace) exportedCount++;
             continue;
           }
 
           const cachedBlob = await getOfflineBlob(file.id);
           if (cachedBlob) {
             const hex = await computeSha256Hex(await cachedBlob.arrayBuffer());
-            hashed.set(file.id, createHashVerificationUpdate(file, `sha256:${hex}`));
+            hashed.set(file.id, createHashVerificationUpdate(file, `${prefix}:${hex}`));
+            if (isWorkspace) exportedCount++;
           } else {
             failed++;
           }
@@ -787,16 +995,29 @@ export function useDriveApp() {
       }
 
       if (hashed.size > 0) {
+        const verifiedBinary = hashed.size - exportedCount;
         setFiles(prev =>
           prev.map(f => {
             const verification = hashed.get(f.id);
             if (!verification) return f;
+            // Do not attach a hash computed from an older revision to a newer synced revision
+            if (
+              requiresLiveDriveHashVerification(f) &&
+              verification.contentHashModifiedTime !== f.modifiedTime
+            ) {
+              return f;
+            }
             return { ...f, ...verification };
           })
         );
-        showDriveToast(
-          `SHA-256 verified for ${hashed.size} file(s)${skippedShortcuts ? ` (${skippedShortcuts} shortcut(s) skipped)` : ''}${failed ? `, ${failed} failed` : ''}.`
-        );
+        const parts: string[] = [];
+        if (verifiedBinary > 0) parts.push(`SHA-256 verified for ${verifiedBinary} file(s)`);
+        if (exportedCount > 0) {
+          parts.push(`exported SHA-256 recorded for ${exportedCount} Workspace doc(s) (remains unconfirmed candidate)`);
+        }
+        if (skippedShortcuts > 0) parts.push(`${skippedShortcuts} shortcut(s) skipped`);
+        if (failed > 0) parts.push(`${failed} failed`);
+        showDriveToast(parts.join('; ') + '.');
       } else if (skippedShortcuts > 0 && failed === 0) {
         showDriveToast('Drive shortcuts have no file bytes to hash and remain blocked from duplicate moves.');
       } else if (!token && failed > 0) {
@@ -804,7 +1025,7 @@ export function useDriveApp() {
       } else if (failed > 0) {
         showDriveToast(`Could not verify ${failed} file(s); unverified candidates remain blocked from duplicate moves.`);
       } else {
-        showDriveToast('Selected files are already checksum-verified.');
+        showDriveToast('Selected files are already hashed.');
       }
     } finally {
       setVerifyBusy(false);
@@ -896,6 +1117,8 @@ export function useDriveApp() {
     moveTargetFiles,
     setMoveTargetFiles,
     verifyBusy,
+    canUndoMove,
+    undoBusy,
     userProfile,
     showDriveToast,
     handleUploadFile,
@@ -908,6 +1131,7 @@ export function useDriveApp() {
     handleCorpusChange,
     handleCreateFolder,
     handleMoveFilesToFolder,
+    handleUndoLastMove,
     handleToggleStar,
     handleToggleOffline,
     handleVerifyHashes,

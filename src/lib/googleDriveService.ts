@@ -1,4 +1,10 @@
-import { DriveFile, FileCategory, FolderItem } from '../types';
+import { DriveFile, FileCategory, FolderItem, MoveLogEntry } from '../types';
+import {
+  addMoveLogEntries,
+  getLastMoveBatch,
+  removeMoveLogEntries,
+  updateMoveLogEntry,
+} from './appDb';
 import { fetchWithBackoff } from './rateLimit';
 
 export type DriveFileTypeFilter =
@@ -185,7 +191,7 @@ export async function fetchGoogleDriveData(
   let isTruncated = false;
 
   const fields =
-    'nextPageToken, files(id, name, mimeType, size, md5Checksum, modifiedTime, createdTime, webViewLink, thumbnailLink, iconLink, description, parents, trashed, shared, starred, shortcutDetails(targetId,targetMimeType), owners(displayName, emailAddress, photoLink))';
+    'nextPageToken, files(id, name, mimeType, size, md5Checksum, modifiedTime, createdTime, webViewLink, thumbnailLink, iconLink, description, parents, trashed, shared, starred, ownedByMe, imageMediaMetadata(width,height,time), shortcutDetails(targetId,targetMimeType), owners(displayName, emailAddress, photoLink))';
 
   do {
     const params = new URLSearchParams();
@@ -234,6 +240,15 @@ export async function fetchGoogleDriveData(
       const cat = mapMimeTypeToCategory(effectiveMime, item.name || '');
       const parsedSize = item.size ? parseInt(item.size, 10) : 0;
       const md5 = typeof item.md5Checksum === 'string' && item.md5Checksum ? item.md5Checksum : undefined;
+      const imgMeta = item.imageMediaMetadata;
+      const imageMediaMetadata =
+        imgMeta && (typeof imgMeta.width === 'number' || typeof imgMeta.height === 'number' || typeof imgMeta.time === 'string')
+          ? {
+              ...(typeof imgMeta.width === 'number' ? { width: imgMeta.width } : {}),
+              ...(typeof imgMeta.height === 'number' ? { height: imgMeta.height } : {}),
+              ...(typeof imgMeta.time === 'string' ? { time: imgMeta.time } : {}),
+            }
+          : undefined;
 
       const driveFile: DriveFile = {
         id: item.id,
@@ -252,6 +267,8 @@ export async function fetchGoogleDriveData(
           item.description ||
           `Google Drive ${isShortcut ? 'shortcut' : 'file'}: ${item.name} (${cat}). Modified: ${item.modifiedTime ? new Date(item.modifiedTime).toLocaleDateString() : 'N/A'}`,
         starred: Boolean(item.starred),
+        ownedByMe: typeof item.ownedByMe === 'boolean' ? item.ownedByMe : undefined,
+        ...(imageMediaMetadata ? { imageMediaMetadata } : {}),
         webViewLink: item.webViewLink,
         thumbnailLink: item.thumbnailLink,
         iconLink: item.iconLink,
@@ -471,6 +488,373 @@ export async function moveDriveFileToFolder(
     id: data.id || fileId,
     parents: Array.isArray(data.parents) ? data.parents : [newParentId],
   };
+}
+
+export interface MoveWithLogResult {
+  id: string;
+  parents: string[];
+  logEntry: MoveLogEntry;
+  logWarning?: string;
+}
+
+/**
+ * Write-ahead logged Drive Move:
+ * 1. Persists a `pending` moveLog record BEFORE mutating Google Drive. If that fails,
+ *    no Drive PATCH is sent (fail-closed so Undo history is never silently lost).
+ * 2. Calls `moveDriveFileToFolder`. If the remote PATCH fails, removes the `pending`
+ *    record and rethrows.
+ * 3. Promotes the record to `committed` with authoritative `actualParents`. If that
+ *    IndexedDB update fails after the remote move succeeded, surfaces `logWarning`
+ *    while preserving the `pending` record for drift-safe reconciliation on Undo.
+ */
+export async function moveDriveFileWithLog(
+  accessToken: string,
+  opts: {
+    batchId: string;
+    fileId: string;
+    fileName: string;
+    newParentId: string;
+    oldParents?: string[];
+    timestamp?: string;
+  }
+): Promise<MoveWithLogResult> {
+  const fromParents = normalizeParents(opts.oldParents);
+  const timestamp = opts.timestamp || new Date().toISOString();
+
+  const [pending] = await addMoveLogEntries([
+    {
+      batchId: opts.batchId,
+      fileId: opts.fileId,
+      fileName: opts.fileName,
+      fromParents,
+      toParentId: opts.newParentId,
+      status: 'pending',
+      timestamp,
+      isGoogleDriveItem: true,
+    },
+  ]);
+
+  let moved: { id: string; parents: string[] };
+  try {
+    moved = await moveDriveFileToFolder(
+      accessToken,
+      opts.fileId,
+      opts.newParentId,
+      fromParents
+    );
+  } catch (err) {
+    if (typeof pending?.id === 'number') {
+      await removeMoveLogEntries([pending.id]).catch(() => {
+        // Pending entry stays for live-parent reconciliation on Undo if cleanup also fails
+      });
+    }
+    throw err;
+  }
+
+  const committed: MoveLogEntry = {
+    ...pending,
+    actualParents: normalizeParents(moved.parents),
+    status: 'committed',
+  };
+
+  let logWarning: string | undefined;
+  try {
+    await updateMoveLogEntry(committed);
+  } catch (err: any) {
+    logWarning =
+      err?.message ||
+      'File moved on Drive, but updating the local Undo log failed. The pending entry was kept for safe reconciliation.';
+  }
+
+  return {
+    id: moved.id,
+    parents: moved.parents,
+    logEntry: logWarning ? pending : committed,
+    ...(logWarning ? { logWarning } : {}),
+  };
+}
+
+export interface UndoMoveDrift {
+  entry: MoveLogEntry;
+  currentParents: string[];
+  expectedParents: string[];
+  reason: string;
+}
+
+export interface UndoMoveResult {
+  undone: MoveLogEntry[];
+  alreadyRestored: MoveLogEntry[];
+  drifted: UndoMoveDrift[];
+  cleanupFailed: Array<{ entry: MoveLogEntry; error: string }>;
+  failed: Array<{ entry: MoveLogEntry; error: string }>;
+  updatedParents: Record<string, string[]>;
+  skippedLocal: MoveLogEntry[];
+  busy?: boolean;
+}
+
+const UNDO_LOCK_NAME = 'drive-semantic-undo-move';
+let undoInFlight = false;
+
+function normalizeParents(parents?: string[] | null): string[] {
+  if (!Array.isArray(parents)) return [];
+  return Array.from(new Set(parents.filter(pid => Boolean(pid)))).sort();
+}
+
+function parentSetsEqual(a: string[], b: string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+async function withUndoLock<T>(
+  fn: () => Promise<T>,
+  onBusy: () => T
+): Promise<T> {
+  if (undoInFlight) {
+    return onBusy();
+  }
+  const locksApi =
+    typeof navigator !== 'undefined' ? (navigator as any).locks : undefined;
+  if (locksApi && typeof locksApi.request === 'function') {
+    return locksApi.request(
+      UNDO_LOCK_NAME,
+      { ifAvailable: true },
+      async (lock: unknown) => {
+        if (!lock || undoInFlight) {
+          return onBusy();
+        }
+        undoInFlight = true;
+        try {
+          return await fn();
+        } finally {
+          undoInFlight = false;
+        }
+      }
+    );
+  }
+  undoInFlight = true;
+  try {
+    return await fn();
+  } finally {
+    undoInFlight = false;
+  }
+}
+
+/**
+ * Fetches a Drive file's authoritative current parents (read-only GET with backoff).
+ */
+export async function getDriveFileParents(
+  accessToken: string,
+  fileId: string
+): Promise<string[]> {
+  const safeId = encodeURIComponent(fileId);
+  const res = await fetchWithBackoff(
+    `https://www.googleapis.com/drive/v3/files/${safeId}?supportsAllDrives=true&fields=id,parents`,
+    {
+      method: 'GET',
+      headers: {
+        Authorization: 'Bearer ' + accessToken,
+        Accept: 'application/json',
+      },
+    },
+    { maxRetries: 2, label: 'getDriveFileParents' }
+  );
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(
+      err?.error?.message || `Failed to inspect current file location (${res.status}): ${res.statusText}`
+    );
+  }
+  const data = await res.json().catch(() => ({}));
+  return normalizeParents(data?.parents);
+}
+
+/**
+ * Reverses the most recent batch recorded in IndexedDB `moveLog` (Move-only — no Delete).
+ * - Guarded by Web Locks (`navigator.locks`) + in-process mutex against concurrent tabs.
+ * - Always fetches live Drive `parents` before sending any PATCH.
+ * - Detects external/manual moves (drift) and refuses to PATCH, keeping the log entry.
+ * - Reconciles already-restored entries safely without re-sending PATCH.
+ * - Separates IndexedDB cleanup failures from remote PATCH failures so callers never
+ *   falsely report a completed remote Undo as failed.
+ */
+export async function undoLastMove(accessToken: string): Promise<UndoMoveResult> {
+  const emptyResult = (busy = false): UndoMoveResult => ({
+    undone: [],
+    alreadyRestored: [],
+    drifted: [],
+    cleanupFailed: [],
+    failed: [],
+    updatedParents: {},
+    skippedLocal: [],
+    ...(busy ? { busy: true } : {}),
+  });
+
+  return withUndoLock(
+    async () => {
+      const batch = await getLastMoveBatch();
+      const result = emptyResult(false);
+
+      if (batch.length === 0) {
+        return result;
+      }
+
+      for (const entry of batch) {
+        if (entry.isGoogleDriveItem === false) {
+          result.skippedLocal.push(entry);
+          continue;
+        }
+
+        if (!accessToken) {
+          result.failed.push({
+            entry,
+            error: 'Not connected to Google Drive.',
+          });
+          continue;
+        }
+
+        const fromParents = normalizeParents(entry.fromParents);
+        const expectedParents = normalizeParents(
+          Array.isArray(entry.actualParents) && entry.actualParents.length > 0
+            ? entry.actualParents
+            : entry.toParentId
+              ? [entry.toParentId]
+              : []
+        );
+
+        let currentParents: string[];
+        try {
+          currentParents = await getDriveFileParents(accessToken, entry.fileId);
+        } catch (err: any) {
+          result.failed.push({
+            entry,
+            error: err?.message || 'Could not read current Drive parents before Undo.',
+          });
+          continue;
+        }
+
+        // Case A: File is already back at its original parents (e.g., crash recovery / prior cleanup failure)
+        if (parentSetsEqual(currentParents, fromParents)) {
+          result.updatedParents[entry.fileId] = currentParents;
+          result.alreadyRestored.push(entry);
+          if (typeof entry.id === 'number') {
+            try {
+              await removeMoveLogEntries([entry.id]);
+            } catch (cleanupErr: any) {
+              result.cleanupFailed.push({
+                entry,
+                error: cleanupErr?.message || 'File was already restored, but log cleanup failed.',
+              });
+            }
+          }
+          continue;
+        }
+
+        // Case B: External/manual move detected — refuse to PATCH and retain log entry
+        if (!parentSetsEqual(currentParents, expectedParents)) {
+          result.drifted.push({
+            entry,
+            currentParents,
+            expectedParents,
+            reason:
+              entry.status === 'pending'
+                ? 'Pending move record does not match current Drive parents; manual review required.'
+                : 'File was moved outside this app after our Move; Undo blocked to avoid overwriting your change.',
+          });
+          continue;
+        }
+
+        // Case C: Live Drive parents match expected post-move state -> safe reverse PATCH
+        const safeId = encodeURIComponent(entry.fileId);
+        const toAdd = fromParents.filter(pid => !currentParents.includes(pid));
+        const toRemove = currentParents.filter(pid => !fromParents.includes(pid));
+
+        if (toAdd.length === 0 && toRemove.length === 0) {
+          result.alreadyRestored.push(entry);
+          if (typeof entry.id === 'number') {
+            try {
+              await removeMoveLogEntries([entry.id]);
+            } catch (cleanupErr: any) {
+              result.cleanupFailed.push({
+                entry,
+                error: cleanupErr?.message || 'Log cleanup failed after reconciliation.',
+              });
+            }
+          }
+          continue;
+        }
+
+        const params = new URLSearchParams();
+        if (toAdd.length > 0) {
+          params.set('addParents', toAdd.join(','));
+        }
+        if (toRemove.length > 0) {
+          params.set('removeParents', toRemove.join(','));
+        }
+        params.set('supportsAllDrives', 'true');
+        params.set('fields', 'id,parents');
+
+        let nextParents: string[];
+        try {
+          const res = await fetchWithBackoff(
+            `https://www.googleapis.com/drive/v3/files/${safeId}?${params.toString()}`,
+            {
+              method: 'PATCH',
+              headers: {
+                Authorization: 'Bearer ' + accessToken,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({}),
+            },
+            { maxRetries: 2, label: 'undoLastMove' }
+          );
+
+          if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            const rawMsg: string =
+              err?.error?.message || `Undo move failed (${res.status}): ${res.statusText}`;
+            throw new Error(rawMsg);
+          }
+
+          const data = await res.json().catch(() => ({}));
+          nextParents = Array.isArray(data.parents) ? normalizeParents(data.parents) : fromParents;
+        } catch (err: any) {
+          result.failed.push({
+            entry,
+            error: err?.message || 'Failed to undo move',
+          });
+          continue;
+        }
+
+        // Remote PATCH succeeded — keep log cleanup failure strictly isolated from PATCH failure
+        result.updatedParents[entry.fileId] = nextParents;
+        result.undone.push(entry);
+
+        if (typeof entry.id === 'number') {
+          try {
+            await removeMoveLogEntries([entry.id]);
+          } catch (cleanupErr: any) {
+            result.cleanupFailed.push({
+              entry,
+              error:
+                cleanupErr?.message ||
+                'Move was undone on Google Drive, but local log cleanup failed.',
+            });
+            try {
+              await updateMoveLogEntry({ ...entry, status: 'cleanup_pending' });
+            } catch {
+              // Best-effort mark; next Undo will still reconcile via live GET parents
+            }
+          }
+        }
+      }
+
+      return result;
+    },
+    () => emptyResult(true)
+  );
 }
 
 /**

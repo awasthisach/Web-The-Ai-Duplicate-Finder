@@ -8,14 +8,15 @@ export interface DuplicateGroup {
   reclaimableSize: number;
 }
 
-function isGoogleWorkspaceNative(mimeType: string): boolean {
+export function isGoogleWorkspaceNative(mimeType: string): boolean {
   return mimeType.startsWith('application/vnd.google-apps.');
 }
 
 /**
- * Groups duplicate files using real Drive md5Checksum (or sha256 when computed locally) first.
- * Files without a real checksum are grouped ONLY as unconfirmed candidates (name + size).
- * Google Docs/Sheets/Slides do not expose md5Checksum on Drive and are never marked confirmed.
+ * Groups duplicate files using real Drive md5Checksum (or revision-bound sha256 when computed locally) first.
+ * Files without a real checksum (including Workspace `export-sha256:` hashes) are grouped ONLY
+ * as unconfirmed candidates. Google Docs/Sheets/Slides do not expose md5Checksum on Drive and
+ * are never marked confirmed.
  */
 export function findDuplicates(files: DriveFile[]): DuplicateGroup[] {
   const map = new Map<string, { confirmed: boolean; files: DriveFile[] }>();
@@ -25,6 +26,7 @@ export function findDuplicates(files: DriveFile[]): DuplicateGroup[] {
     let confirmed = false;
 
     const md5 = file.md5Checksum?.trim();
+    const isExportHash = Boolean(file.contentHash?.startsWith('export-sha256:'));
     if (md5) {
       key = `md5:${md5.toLowerCase()}`;
       confirmed = true;
@@ -32,6 +34,7 @@ export function findDuplicates(files: DriveFile[]): DuplicateGroup[] {
       key = `md5:${file.contentHash.slice(4).toLowerCase()}`;
       confirmed = true;
     } else if (
+      !isExportHash &&
       file.contentHash?.startsWith('sha256:') &&
       file.contentHash.length > 7 &&
       (!file.isGoogleDriveItem || file.contentHashModifiedTime === file.modifiedTime)
@@ -39,7 +42,7 @@ export function findDuplicates(files: DriveFile[]): DuplicateGroup[] {
       key = `sha256:${file.contentHash.slice(7).toLowerCase()}`;
       confirmed = true;
     } else if (isGoogleWorkspaceNative(file.mimeType || '')) {
-      // Google Workspace native files don't return md5Checksum — keep as candidate only by name
+      // Google Workspace native files (even with export-sha256:) remain unconfirmed candidates
       key = `workspace-candidate:${file.name.trim().toLowerCase()}:${file.mimeType}`;
       confirmed = false;
     } else {
@@ -75,7 +78,9 @@ export function findDuplicates(files: DriveFile[]): DuplicateGroup[] {
 
 /** Returns only file IDs from checksum-confirmed duplicate groups. */
 export function getMovableDuplicateFileIds(groups: DuplicateGroup[]): Set<string> {
-  return new Set(groups.filter(group => group.confirmed).flatMap(group => group.files.map(file => file.id)));
+  return new Set(
+    groups.filter(group => group.confirmed).flatMap(group => group.files.map(file => file.id))
+  );
 }
 
 export function countWorkspaceNativeFiles(files: DriveFile[]): number {
@@ -84,6 +89,6 @@ export function countWorkspaceNativeFiles(files: DriveFile[]): number {
       isGoogleWorkspaceNative(file.mimeType || '') &&
       !file.md5Checksum &&
       !file.contentHash?.startsWith('md5:') &&
-      !file.contentHash?.startsWith('sha256:')
+      (!file.contentHash?.startsWith('sha256:') || file.contentHash.startsWith('export-sha256:'))
   ).length;
 }

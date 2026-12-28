@@ -112,12 +112,16 @@ describe('Google Drive real Move, Folders, MD5 & API hardening', () => {
               mimeType: 'image/jpeg',
               size: '500',
               md5Checksum: 'abcdef123456',
+              ownedByMe: true,
+              starred: true,
+              imageMediaMetadata: { width: 1920, height: 1080, time: '2026:12:01 10:00:00' },
               modifiedTime: '2026-12-01T00:00:00Z',
             },
             {
               id: 'doc-1',
               name: 'Notes',
               mimeType: 'application/vnd.google-apps.document',
+              ownedByMe: false,
               modifiedTime: '2026-12-01T00:00:00Z',
             },
           ],
@@ -129,10 +133,21 @@ describe('Google Drive real Move, Folders, MD5 & API hardening', () => {
 
     const result = await fetchGoogleDriveData('tok');
     expect(String(fetchMock.mock.calls[0][0])).toContain('md5Checksum');
+    expect(String(fetchMock.mock.calls[0][0])).toContain('ownedByMe');
+    expect(String(fetchMock.mock.calls[0][0])).toContain('imageMediaMetadata');
     expect(result.files[0].md5Checksum).toBe('abcdef123456');
     expect(result.files[0].contentHash).toBe('md5:abcdef123456');
+    expect(result.files[0].ownedByMe).toBe(true);
+    expect(result.files[0].starred).toBe(true);
+    expect(result.files[0].imageMediaMetadata).toEqual({
+      width: 1920,
+      height: 1080,
+      time: '2026:12:01 10:00:00',
+    });
     expect(result.files[1].md5Checksum).toBeUndefined();
     expect(result.files[1].contentHash).toBe('');
+    expect(result.files[1].ownedByMe).toBe(false);
+    expect(result.files[1].imageMediaMetadata).toBeUndefined();
   });
 
   it('reports isTruncated=true when maxFiles is reached mid-page without nextPageToken', async () => {
@@ -283,13 +298,26 @@ describe('duplicateEngine (MD5-first + candidates)', () => {
 
   it('keeps Google Workspace native files unconfirmed and counts them accurately', () => {
     const files = [
-      makeFile({ id: 'g1', name: 'Notes', mimeType: 'application/vnd.google-apps.document', size: 0 }),
-      makeFile({ id: 'g2', name: 'Notes', mimeType: 'application/vnd.google-apps.document', size: 0 }),
+      makeFile({
+        id: 'g1',
+        name: 'Notes',
+        mimeType: 'application/vnd.google-apps.document',
+        size: 0,
+        contentHash: 'export-sha256:abc123def456',
+      }),
+      makeFile({
+        id: 'g2',
+        name: 'Notes',
+        mimeType: 'application/vnd.google-apps.document',
+        size: 0,
+        contentHash: 'export-sha256:abc123def456',
+      }),
     ];
     expect(countWorkspaceNativeFiles(files)).toBe(2);
     const groups = findDuplicates(files);
     expect(groups).toHaveLength(1);
     expect(groups[0].confirmed).toBe(false);
+    expect(groups[0].hash.startsWith('workspace-candidate:')).toBe(true);
   });
 });
 
