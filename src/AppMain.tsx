@@ -57,7 +57,7 @@ export default function App() {
     handleGoogleSignIn, handleGsiSignIn, handleGoogleSignOut, handleSyncGoogleDrive,
     handleCorpusChange, handleCreateFolder, handleMoveFilesToFolder,
     handleToggleStar, handleToggleOffline, handleVerifyHashes,
-    handleAddVaultFile, handleDeleteVaultFile,
+    handleAddVaultFile, handleDeleteVaultFile, handleUpdateVaultFile,
   } = useDriveApp();
 
   // Unified search input shared between header and Dashboard
@@ -321,6 +321,7 @@ export default function App() {
               vaultFiles={vaultFiles}
               onAddVaultFile={handleAddVaultFile}
               onDeleteVaultFile={handleDeleteVaultFile}
+              onUpdateVaultFile={handleUpdateVaultFile}
             />
           </React.Suspense>
         )}
