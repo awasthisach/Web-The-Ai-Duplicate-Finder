@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { DriveFile } from '../../types';
 import { findDuplicates, getMovableDuplicateFileIds } from '../duplicateEngine';
+import { requiresLiveDriveHashVerification } from '../duplicateVerification';
 
 function makeFile(id: string, overrides: Partial<DriveFile> = {}): DriveFile {
   return {
@@ -20,6 +21,13 @@ function makeFile(id: string, overrides: Partial<DriveFile> = {}): DriveFile {
     ...overrides,
   };
 }
+
+describe('duplicate hash verification source', () => {
+  it('requires a live Drive download instead of trusting an offline snapshot', () => {
+    expect(requiresLiveDriveHashVerification(makeFile('drive', { isGoogleDriveItem: true }))).toBe(true);
+    expect(requiresLiveDriveHashVerification(makeFile('local'))).toBe(false);
+  });
+});
 
 describe('duplicate move eligibility', () => {
   it('does not allow name-and-size candidates to be moved', () => {
