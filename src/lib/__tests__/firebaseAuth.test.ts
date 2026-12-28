@@ -1,10 +1,11 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { requestGsiToken, ensureValidToken, googleSignOut, SCOPES, setCachedAccessToken, isTokenBoundToUser, isTokenUsableForAuth } from '../firebaseAuth';
+import { auth, requestGsiToken, ensureValidToken, googleSignOut, SCOPES, setCachedAccessToken, isTokenBoundToUser, isTokenUsableForAuth } from '../firebaseAuth';
 
 describe('firebaseAuth popup handling', () => {
   afterEach(() => {
     setCachedAccessToken(null);
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 
   it('accepts a cached Drive token only for the Firebase user it was issued to', () => {
@@ -94,6 +95,23 @@ describe('firebaseAuth popup handling', () => {
     const token = await ensureValidToken('test-client-id');
     expect(token).toBeNull();
     expect(initTokenClient).not.toHaveBeenCalled();
+  });
+
+  it('clears a cached Firebase token when an active different account is detected', async () => {
+    const currentUserSpy = vi.spyOn(auth, 'currentUser', 'get');
+    currentUserSpy.mockReturnValue({ uid: 'firebase-user-b', email: 'b@example.com' } as any);
+
+    const initTokenClient = vi.fn((config: any) => ({
+      requestAccessToken: vi.fn(() => config.error_callback({ type: 'popup_closed' })),
+    }));
+    vi.stubGlobal('window', {
+      google: { accounts: { oauth2: { initTokenClient } } },
+    });
+
+    setCachedAccessToken('token-for-user-a', 3600, 'firebase-user-a');
+    await expect(ensureValidToken('test-client-id', true)).resolves.toBeNull();
+
+    expect(initTokenClient).toHaveBeenCalledTimes(1);
   });
 
   it('reports OAuth revocation failure instead of silently claiming success', async () => {
