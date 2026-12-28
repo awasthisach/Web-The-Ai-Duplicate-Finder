@@ -4,17 +4,20 @@ import { VaultFile } from '../types';
 import { formatBytes } from '../lib/driveApi';
 import { encryptVaultText, decryptVaultText } from '../lib/vaultCrypto';
 import { decodeVaultNotePayload, encodeVaultNotePayload, VaultNoteMetadata } from '../lib/vaultRecord';
+import { migrateVaultNoteToV2 } from '../lib/vaultMigration';
 
 interface PrivacyVaultProps {
   vaultFiles: VaultFile[];
   onAddVaultFile: (file: VaultFile) => void;
   onDeleteVaultFile: (id: string) => void;
+  onUpdateVaultFile: (file: VaultFile) => Promise<void>;
 }
 
 export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
   vaultFiles,
   onAddVaultFile,
   onDeleteVaultFile,
+  onUpdateVaultFile,
 }) => {
   const [noteTitle, setNoteTitle] = useState('');
   const [noteContent, setNoteContent] = useState('');
@@ -30,6 +33,10 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
   const [decryptedMetadata, setDecryptedMetadata] = useState<Record<string, VaultNoteMetadata>>({});
   const [decryptError, setDecryptError] = useState<string | null>(null);
   const [isDecrypting, setIsDecrypting] = useState(false);
+  const [migrationPassphrase, setMigrationPassphrase] = useState('');
+  const [migrationTargetId, setMigrationTargetId] = useState<string | null>(null);
+  const [migrationBusy, setMigrationBusy] = useState(false);
+  const [migrationError, setMigrationError] = useState<string | null>(null);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -107,6 +114,30 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
       setDecryptError(err?.message || 'Failed to decrypt note.');
     } finally {
       setIsDecrypting(false);
+    }
+  };
+
+  const handleMigrate = async (vf: VaultFile) => {
+    const content = decryptedText[vf.id];
+    if (content === undefined) return;
+    if (migrationPassphrase.length < 12) {
+      setMigrationError('New passphrase must be at least 12 characters.');
+      return;
+    }
+
+    setMigrationBusy(true);
+    setMigrationError(null);
+    try {
+      const migrated = await migrateVaultNoteToV2(vf, content, migrationPassphrase);
+      // Persist the complete replacement before reporting success or hiding the old plaintext.
+      await onUpdateVaultFile(migrated);
+      setMigrationPassphrase('');
+      setMigrationTargetId(null);
+      handleHide(vf.id);
+    } catch (err: any) {
+      setMigrationError(err?.message || 'Could not migrate this vault note.');
+    } finally {
+      setMigrationBusy(false);
     }
   };
 
@@ -332,10 +363,66 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
                 )}
 
                 {isUnlocked && (
-                  <div className="px-3.5 pb-3.5 pt-2 border-t border-zinc-100 dark:border-zinc-800 bg-purple-50/40 dark:bg-purple-950/20">
+                  <div className="px-3.5 pb-3.5 pt-2 border-t border-zinc-100 dark:border-zinc-800 bg-purple-50/40 dark:bg-purple-950/20 space-y-3">
                     <pre className="text-xs whitespace-pre-wrap break-words font-mono text-zinc-800 dark:text-zinc-200">
                       {decryptedText[vf.id]}
                     </pre>
+                    {!vf.formatVersion && (
+                      <div className="rounded-lg border border-amber-200 dark:border-amber-900/60 p-3 space-y-2">
+                        <p className="text-[11px] text-amber-800 dark:text-amber-300">
+                          This legacy note still has plaintext metadata. Migrate it to encrypt the title and metadata with the note body. This replaces the old record only after the encrypted replacement is successfully saved.
+                        </p>
+                        {migrationTargetId === vf.id ? (
+                          <>
+                            <input
+                              type="password"
+                              value={migrationPassphrase}
+                              onChange={e => setMigrationPassphrase(e.target.value)}
+                              placeholder="New passphrase (minimum 12 characters)"
+                              minLength={12}
+                              className="w-full px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs"
+                            />
+                            {migrationError && (
+                              <p className="text-[11px] text-rose-600 dark:text-rose-400">{migrationError}</p>
+                            )}
+                            <div className="flex justify-end gap-2">
+                              <button
+                                type="button"
+                                disabled={migrationBusy}
+                                onClick={() => {
+                                  setMigrationTargetId(null);
+                                  setMigrationPassphrase('');
+                                  setMigrationError(null);
+                                }}
+                                className="px-2.5 py-1 rounded-lg border border-zinc-200 dark:border-zinc-700 text-[11px]"
+                              >
+                                Cancel
+                              </button>
+                              <button
+                                type="button"
+                                disabled={migrationBusy || migrationPassphrase.length < 12}
+                                onClick={() => handleMigrate(vf)}
+                                className="px-3 py-1 rounded-lg bg-amber-600 text-white text-[11px] font-semibold disabled:opacity-50"
+                              >
+                                {migrationBusy ? 'Migrating…' : 'Encrypt & Migrate'}
+                              </button>
+                            </div>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMigrationTargetId(vf.id);
+                              setMigrationPassphrase('');
+                              setMigrationError(null);
+                            }}
+                            className="px-3 py-1.5 rounded-lg bg-amber-600 text-white text-[11px] font-semibold"
+                          >
+                            Migrate to encrypted metadata
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
