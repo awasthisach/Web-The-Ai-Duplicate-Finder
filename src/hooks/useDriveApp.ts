@@ -803,6 +803,9 @@ export function useDriveApp() {
   };
 
   const handleAddVaultFile = async (newFile: VaultFile): Promise<void> => {
+    if (!dbHydrated) {
+      throw new Error('Vault is still loading saved notes. Please wait a moment and try again.');
+    }
     const nextVaultFiles = [newFile, ...vaultFiles];
     // Do not report success or update in-memory state until IndexedDB confirms the commit.
     await saveAppState('vault', nextVaultFiles);
