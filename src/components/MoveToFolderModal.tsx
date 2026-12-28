@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { X, Folder, FolderPlus, Check, Loader2 } from 'lucide-react';
 import { DriveFile, FolderItem } from '../types';
 
@@ -27,6 +27,7 @@ export const MoveToFolderModal: React.FC<MoveToFolderModalProps> = ({
   const [isCreating, setIsCreating] = useState(false);
   const [createBusy, setCreateBusy] = useState(false);
   const [moveBusy, setMoveBusy] = useState(false);
+  const dialogRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -34,6 +35,47 @@ export const MoveToFolderModal: React.FC<MoveToFolderModalProps> = ({
     setNewFolderName('');
     setIsCreating(false);
   }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const previousActiveElement = document.activeElement as HTMLElement | null;
+    const dialog = dialogRef.current;
+    const getFocusable = () => dialog?.querySelectorAll<HTMLElement>(
+      'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'
+    );
+    const focusable = getFocusable();
+    (focusable?.[0] || dialog)?.focus();
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        onClose();
+        return;
+      }
+      if (event.key !== 'Tab') return;
+      const items = getFocusable();
+      if (!items?.length) {
+        event.preventDefault();
+        dialog?.focus();
+        return;
+      }
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown);
+      previousActiveElement?.focus();
+    };
+  }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 
@@ -67,16 +109,21 @@ export const MoveToFolderModal: React.FC<MoveToFolderModalProps> = ({
   return (
     <div
       className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
-      onClick={onClose}
+      onClick={event => { if (event.target === event.currentTarget) onClose(); }}
     >
       <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="move-folder-dialog-title"
+        tabIndex={-1}
         className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl w-full max-w-md p-5 space-y-4 shadow-xl text-zinc-900 dark:text-zinc-100"
         onClick={e => e.stopPropagation()}
       >
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Folder className="w-5 h-5 text-blue-500" />
-            <h3 className="font-bold text-sm">Move {selectedFiles.length} file(s)</h3>
+            <h3 id="move-folder-dialog-title" className="font-bold text-sm">Move {selectedFiles.length} file(s)</h3>
           </div>
           <button type="button" onClick={onClose} className="p-1 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800" aria-label="Close">
             <X className="w-4 h-4" />

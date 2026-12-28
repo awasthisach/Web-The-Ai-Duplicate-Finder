@@ -199,3 +199,19 @@ test('shows only files whose offline bytes exist in IndexedDB', async ({ page })
   await expect(page.getByText('actually-cached.txt', { exact: true })).toBeVisible();
   await expect(page.getByText('missing-bytes.txt', { exact: true })).toHaveCount(0);
 });
+
+
+test('keeps file preview and move dialog keyboard accessible', async ({ page }) => {
+  await page.goto('/');
+  const preview = page.getByRole('button', { name: 'Preview Q3 Financial Performance Report 2026.xlsx' });
+  await expect(preview).toBeVisible();
+
+  await page.getByRole('button', { name: 'Move to folder' }).first().click();
+  const dialog = page.getByRole('dialog', { name: /Move 1 file/ });
+  await expect(dialog).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Close' })).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(page.getByRole('button', { name: 'Move Here' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+});
