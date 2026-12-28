@@ -236,7 +236,7 @@ export const initAuth = (
 
   return onAuthStateChanged(auth, async (user: User | null) => {
     if (user) {
-      if (cachedAccessToken && !isTokenExpired() && isTokenBoundToUser(cachedTokenUid, user.uid)) {
+      if (cachedAccessToken && !isTokenExpired() && isTokenUsableForAuth(cachedTokenUid, user.uid, cachedTokenEmail, user.email)) {
         if (!isSigningIn) notifySuccess(user, cachedAccessToken);
       } else if (!isSigningIn) {
         lastNotifiedUid = null;
@@ -244,8 +244,11 @@ export const initAuth = (
       }
     } else {
       lastNotifiedUid = null;
-      persistToken(null);
-      if (onAuthFailure) onAuthFailure();
+      const standaloneGsiTokenIsActive = cachedAccessToken && !isTokenExpired() && cachedTokenUid === null;
+      if (!standaloneGsiTokenIsActive) {
+        persistToken(null);
+        if (onAuthFailure) onAuthFailure();
+      }
     }
   });
 };
@@ -366,7 +369,14 @@ export const googleSignOut = async (): Promise<boolean> => {
 };
 
 export const getAccessToken = async (): Promise<string | null> => {
-  return cachedAccessToken;
+  if (!cachedAccessToken || isTokenExpired()) return null;
+  const currentUser = auth.currentUser;
+  return isTokenUsableForAuth(
+    cachedTokenUid,
+    currentUser?.uid ?? null,
+    cachedTokenEmail,
+    currentUser?.email ?? null
+  ) ? cachedAccessToken : null;
 };
 
 export const setCachedAccessToken = (token: string | null, expiresInSeconds?: number, userUid?: string, userEmail?: string) => {
