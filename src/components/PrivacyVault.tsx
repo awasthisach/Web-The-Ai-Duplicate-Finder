@@ -5,6 +5,7 @@ import { formatBytes } from '../lib/driveApi';
 import { encryptVaultText, decryptVaultText } from '../lib/vaultCrypto';
 import { decodeVaultNotePayload, encodeVaultNotePayload, VaultNoteMetadata } from '../lib/vaultRecord';
 import { migrateVaultNoteToV2 } from '../lib/vaultMigration';
+import { createUniqueId } from '../lib/uniqueId';
 
 interface PrivacyVaultProps {
   vaultFiles: VaultFile[];
@@ -62,7 +63,7 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
       };
       const payload = await encryptVaultText(encodeVaultNotePayload(noteContent, metadata), passphrase);
       const newVaultItem: VaultFile = {
-        id: 'vault-' + Date.now(),
+        id: createUniqueId('vault'),
         formatVersion: 2,
         name: 'Encrypted note',
         encryptedData: payload.encryptedData,

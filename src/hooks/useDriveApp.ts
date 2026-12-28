@@ -28,6 +28,7 @@ import { computeSha256Hex } from '../lib/vaultCrypto';
 import { getOfflineBlob, saveOfflineBlob, removeOfflineBlob, removeOfflineBlobs } from '../lib/offlineCache';
 import { loadAppState, saveAppState } from '../lib/appDb';
 import { createHashVerificationUpdate, requiresLiveDriveHashVerification } from '../lib/duplicateVerification';
+import { createUniqueId } from '../lib/uniqueId';
 
 const LEGACY_LS_FILES = 'drive_app_files_v2';
 const LEGACY_LS_FOLDERS = 'drive_app_folders_v2';
@@ -532,7 +533,7 @@ export function useDriveApp() {
 
     // Demo / local-only folder
     const localFolder: FolderItem = {
-      id: 'folder-' + Date.now(),
+      id: createUniqueId('folder'),
       name: trimmed,
       fileCount: 0,
       isGoogleDriveFolder: false,

@@ -9,6 +9,7 @@ import { runSemanticSearch } from '../lib/searchEngine';
 import { DriveFileTypeFilter, DriveCorpus, SharedDriveInfo, mapMimeTypeToCategory } from '../lib/googleDriveService';
 import { FileTypeSelector } from './FileTypeSelector';
 import { MoveToFolderModal } from './MoveToFolderModal';
+import { createUniqueId } from '../lib/uniqueId';
 
 interface DashboardProps {
   files: DriveFile[];
@@ -132,7 +133,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
     const cat: FileCategory = mapMimeTypeToCategory(uploaded.type || '', uploaded.name);
     onUploadFile({
-      id: 'file-' + Date.now(),
+      id: createUniqueId('file'),
       name: uploaded.name,
       mimeType: uploaded.type || 'application/octet-stream',
       size: uploaded.size || 0,
