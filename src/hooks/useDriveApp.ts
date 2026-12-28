@@ -142,13 +142,15 @@ export function useDriveApp() {
 
         let filesToHydrate = dbFiles;
         if (!filesToHydrate) {
-          try {
-            const legacy = localStorage.getItem(LEGACY_LS_FILES);
-            if (legacy) {
-              filesToHydrate = JSON.parse(legacy) as DriveFile[];
-              localStorage.removeItem(LEGACY_LS_FILES);
+          let legacy: string | null = null;
+          try { legacy = localStorage.getItem(LEGACY_LS_FILES); } catch {}
+          if (legacy) {
+            try { filesToHydrate = JSON.parse(legacy) as DriveFile[]; } catch {}
+            if (filesToHydrate) {
+              await saveAppState('files', filesToHydrate);
+              try { localStorage.removeItem(LEGACY_LS_FILES); } catch {}
             }
-          } catch {}
+          }
         }
         const verifiedFiles = await validateOfflineFlags(filesToHydrate || INITIAL_DEMO_FILES);
         if (cancelled) return;
@@ -157,28 +159,36 @@ export function useDriveApp() {
         if (dbFolders) {
           setFolders(dbFolders);
         } else {
-          try {
-            const legacy = localStorage.getItem(LEGACY_LS_FOLDERS);
-            if (legacy) {
-              setFolders(JSON.parse(legacy));
-              localStorage.removeItem(LEGACY_LS_FOLDERS);
+          let legacy: string | null = null;
+          try { legacy = localStorage.getItem(LEGACY_LS_FOLDERS); } catch {}
+          if (legacy) {
+            let legacyFolders: FolderItem[] | null = null;
+            try { legacyFolders = JSON.parse(legacy) as FolderItem[]; } catch {}
+            if (legacyFolders) {
+              await saveAppState('folders', legacyFolders);
+              setFolders(legacyFolders);
+              try { localStorage.removeItem(LEGACY_LS_FOLDERS); } catch {}
             }
-          } catch {}
+          }
         }
 
         if (dbVault) {
           vaultFilesRef.current = dbVault;
           setVaultFiles(dbVault);
         } else {
-          try {
-            const legacy = localStorage.getItem(LEGACY_LS_VAULT);
-            if (legacy) {
-              const legacyVault = JSON.parse(legacy) as VaultFile[];
+          let legacy: string | null = null;
+          try { legacy = localStorage.getItem(LEGACY_LS_VAULT); } catch {}
+          if (legacy) {
+            let legacyVault: VaultFile[] | null = null;
+            try { legacyVault = JSON.parse(legacy) as VaultFile[]; } catch {}
+            if (legacyVault) {
+              // Commit the migrated records before deleting the only legacy copy.
+              await saveAppState('vault', legacyVault);
               vaultFilesRef.current = legacyVault;
               setVaultFiles(legacyVault);
-              localStorage.removeItem(LEGACY_LS_VAULT);
+              try { localStorage.removeItem(LEGACY_LS_VAULT); } catch {}
             }
-          } catch {}
+          }
         }
         setVaultHydrated(true);
       } catch (err) {
