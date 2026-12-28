@@ -72,6 +72,7 @@ export function useDriveApp() {
   const [vaultHydrationFailed, setVaultHydrationFailed] = useState<boolean>(false);
 
   const [isGoogleConnected, setIsGoogleConnected] = useState<boolean>(false);
+  const [isDemoDrive, setIsDemoDrive] = useState<boolean>(false);
   const [isGoogleLoading, setIsGoogleLoading] = useState<boolean>(false);
   const [googleAccessToken, setGoogleAccessToken] = useState<string | null>(null);
 
@@ -326,6 +327,7 @@ export function useDriveApp() {
       async (user, token) => {
         setFiles(prev => prev.filter(file => !DEMO_FILE_IDS.has(file.id)));
         setFolders(prev => prev.filter(folder => !DEMO_FOLDER_IDS.has(folder.id)));
+        setIsDemoDrive(false);
         setIsGoogleConnected(true);
         setGoogleAccessToken(token);
         setUserProfile({
@@ -337,6 +339,7 @@ export function useDriveApp() {
         syncFnRef.current(undefined, undefined, undefined, token);
       },
       () => {
+        setIsDemoDrive(false);
         setIsGoogleConnected(false);
         setGoogleAccessToken(null);
         setUserProfile({ displayName: '', email: '', photoURL: '' });
@@ -362,6 +365,7 @@ export function useDriveApp() {
 
       setFiles(prev => prev.filter(file => !DEMO_FILE_IDS.has(file.id)));
       setFolders(prev => prev.filter(folder => !DEMO_FOLDER_IDS.has(folder.id)));
+      setIsDemoDrive(false);
       setIsGoogleConnected(true);
       setGoogleAccessToken(res.accessToken);
       setUserProfile({
@@ -397,6 +401,7 @@ export function useDriveApp() {
 
       setFiles(prev => prev.filter(file => !DEMO_FILE_IDS.has(file.id)));
       setFolders(prev => prev.filter(folder => !DEMO_FOLDER_IDS.has(folder.id)));
+      setIsDemoDrive(false);
       setIsGoogleConnected(true);
       setGoogleAccessToken(res.accessToken);
       setUserProfile({
@@ -432,6 +437,7 @@ export function useDriveApp() {
           console.warn('Could not clear all cached Drive blobs on sign-out:', cacheError);
         }
       }
+      setIsDemoDrive(false);
       setIsGoogleConnected(false);
       setGoogleAccessToken(null);
       setSharedDrives([]);
@@ -460,6 +466,7 @@ export function useDriveApp() {
       showDriveToast('Sign out of the real Google Drive account before switching to Demo Drive.');
       return;
     }
+    setIsDemoDrive(true);
     setIsGoogleConnected(false);
     setGoogleAccessToken(null);
     setUserProfile({
@@ -866,6 +873,7 @@ export function useDriveApp() {
     vaultFiles,
     cachedOfflineCount,
     isGoogleConnected,
+    isDemoDrive,
     isGoogleLoading,
     googleAccessToken,
     driveFileTypeFilter,

@@ -44,6 +44,8 @@ A local-first, privacy-focused client-side web app for **Google Drive** featurin
 
 ## Development
 
+Use **Node.js 24.12.0 or newer** (see `.nvmrc` and `package.json` engines).
+
 ```bash
 # Install dependencies
 npm ci

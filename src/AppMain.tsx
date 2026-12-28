@@ -45,7 +45,7 @@ const TabLoadingFallback = () => (
 export default function App() {
   const {
     files, folders, vaultFiles, cachedOfflineCount,
-    isGoogleConnected, isGoogleLoading,
+    isGoogleConnected, isDemoDrive, isGoogleLoading,
     driveFileTypeFilter, setDriveFileTypeFilter, driveCorpus,
     sharedDriveId, sharedDrives,
     driveTruncated, driveNotification, setDriveNotification,
@@ -208,7 +208,12 @@ export default function App() {
       {/* Main Content Area */}
       <main className="p-4 max-w-5xl mx-auto space-y-6">
         {/* Google Drive Account Linking Banner when Disconnected */}
-        {!isGoogleConnected && (
+        {isDemoDrive && (
+          <div role="status" className="rounded-xl border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/30 px-4 py-3 text-xs text-amber-900 dark:text-amber-200">
+            Demo workspace active. Sample files only; uploads and folders stay local. Sign in with Google to access your real Drive.
+          </div>
+        )}
+        {!isGoogleConnected && !isDemoDrive && (
           <div className="rounded-2xl p-5 bg-gradient-to-r from-blue-50 via-indigo-50/60 to-white dark:from-blue-950/40 dark:via-indigo-950/20 dark:to-zinc-900 border border-blue-200 dark:border-blue-900/60 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4">
             <div className="space-y-1">
               <div className="flex items-center gap-2">
