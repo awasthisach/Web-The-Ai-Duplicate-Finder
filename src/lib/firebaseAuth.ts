@@ -30,6 +30,7 @@ provider.setCustomParameters({
 let cachedAccessToken: string | null = null;
 let tokenExpiresAt: number = 0;
 let cachedTokenUid: string | null = null;
+let cachedTokenEmail: string | null = null;
 let isSigningIn = false;
 
 function isInIframe(): boolean {
@@ -47,9 +48,10 @@ function makeAuthError(message: string, code: string): Error & { code: string } 
   return err;
 }
 
-function persistToken(token: string | null, expiresInSeconds?: number, userUid?: string) {
+function persistToken(token: string | null, expiresInSeconds?: number, userUid?: string, userEmail?: string) {
   cachedAccessToken = token;
   cachedTokenUid = token ? userUid || null : null;
+  cachedTokenEmail = token && userEmail ? userEmail.trim().toLowerCase() : null;
   tokenExpiresAt = token && expiresInSeconds && expiresInSeconds > 0
     ? Date.now() + expiresInSeconds * 1000
     : 0;
@@ -57,6 +59,22 @@ function persistToken(token: string | null, expiresInSeconds?: number, userUid?:
 
 export function isTokenBoundToUser(tokenUid: string | null, userUid: string): boolean {
   return tokenUid !== null && tokenUid === userUid;
+}
+
+/**
+ * Firebase-provider tokens require the exact Firebase UID. Standalone GIS tokens
+ * are usable without a Firebase session, or with one only when the Google account
+ * email matches the active Firebase account.
+ */
+export function isTokenUsableForAuth(
+  tokenUid: string | null,
+  currentUid: string | null,
+  tokenEmail: string | null,
+  currentEmail: string | null
+): boolean {
+  if (tokenUid !== null) return currentUid !== null && tokenUid === currentUid;
+  if (currentUid === null) return true;
+  return !!tokenEmail && !!currentEmail && tokenEmail === currentEmail.trim().toLowerCase();
 }
 
 function isTokenExpired(): boolean {
@@ -124,7 +142,6 @@ export const requestGsiToken = (
             return;
           }
           const expiresIn = Number(tokenResponse.expires_in) || 3600;
-          persistToken(accessToken, expiresIn);
 
           try {
             const userRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
@@ -132,6 +149,7 @@ export const requestGsiToken = (
             });
             if (userRes.ok) {
               const userData = await userRes.json();
+              persistToken(accessToken, expiresIn, undefined, userData.email);
               settleResolve({
                 user: {
                   displayName: userData.name || 'Google Drive User',
@@ -146,6 +164,7 @@ export const requestGsiToken = (
             // Fallback
           }
 
+          persistToken(accessToken, expiresIn);
           settleResolve({
             user: {
               displayName: 'Google Drive User',
@@ -296,7 +315,7 @@ export const signInWithGsi = async (): Promise<{
       throw makeAuthError('Google OAuth Client ID is not configured.', 'auth/missing-client-id');
     }
     const gsiResult = await requestGsiToken(cid, 'select_account');
-    persistToken(gsiResult.accessToken, 3600);
+    persistToken(gsiResult.accessToken, 3600, undefined, gsiResult.user.email || undefined);
     return gsiResult;
   } catch (gsiErr: any) {
     const isCancelled =
@@ -350,8 +369,8 @@ export const getAccessToken = async (): Promise<string | null> => {
   return cachedAccessToken;
 };
 
-export const setCachedAccessToken = (token: string | null, expiresInSeconds?: number, userUid?: string) => {
-  persistToken(token, expiresInSeconds, userUid);
+export const setCachedAccessToken = (token: string | null, expiresInSeconds?: number, userUid?: string, userEmail?: string) => {
+  persistToken(token, expiresInSeconds, userUid, userEmail);
 };
 
 /**
@@ -363,7 +382,13 @@ export const ensureValidToken = async (
   interactive = false
 ): Promise<string | null> => {
   if (cachedAccessToken && !isTokenExpired()) {
-    return cachedAccessToken;
+    const currentUser = auth.currentUser;
+    return isTokenUsableForAuth(
+      cachedTokenUid,
+      currentUser?.uid ?? null,
+      cachedTokenEmail,
+      currentUser?.email ?? null
+    ) ? cachedAccessToken : null;
   }
   if (!interactive) {
     return null;
