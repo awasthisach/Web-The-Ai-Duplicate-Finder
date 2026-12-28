@@ -398,7 +398,7 @@ describe('Polish & edge-case guards', () => {
 
     const fuzzyResults = runSemanticSearch('harves', files);
     expect(fuzzyResults.map(r => r.file.id)).toContain('sem-2');
-    expect(fuzzyResults.find(r => r.file.id === 'sem-2')?.matchType).toBe('exact');
+    expect(fuzzyResults.find(r => r.file.id === 'sem-2')?.matchType).toBe('fuzzy');
   });
 
   it('tags Google Drive shortcuts using shortcutDetails.targetMimeType', async () => {

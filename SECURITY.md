@@ -26,7 +26,7 @@ Drive Semantic Search is a **client-side browser SPA / PWA** that:
 | File previews | Text previews render inside a sandboxed `<iframe sandbox="">` |
 | API retries | Automatic retries are limited to safe `GET`/`HEAD`/`OPTIONS` methods; `403` is retried only for recognized Google rate-limit reasons (or an explicit `Retry-After` header). Mutating requests are not replayed. |
 | Automated security | GitHub CodeQL Code Scanning, Secret Scanning, Dependabot alerts, and CI production `npm audit --omit=dev --audit-level=high` |
-| Offline cache | Real bytes stored in browser IndexedDB (`DriveSemanticOfflineDB`); writes/deletes wait for transaction completion and storage failures are surfaced. Drive blobs are cleared on sign-out when storage permits. |
+| Offline cache | Real bytes stored in browser IndexedDB (`DriveSemanticOfflineDB`); writes/deletes wait for transaction completion and storage failures are surfaced. A sync invalidates and purges cached Drive bytes when the remote `modifiedTime` changes or the file disappears. Drive blobs are cleared on sign-out when storage permits. |
 
 ## Reporting a vulnerability
 

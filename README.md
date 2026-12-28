@@ -33,6 +33,8 @@ A local-first, privacy-focused client-side web app for **Google Drive** featurin
 ### 4. Real Offline Pinning (IndexedDB)
 - Pinning downloads actual file bytes (`?alt=media`) or exports Google Docs/Sheets/Slides (`/export`) and stores them in IndexedDB (`DriveSemanticOfflineDB`).
 - Marks a file offline only after the IndexedDB write transaction completes; cache read/write/delete failures are surfaced rather than reported as success.
+- Sync invalidates offline flags and removes cached blobs when a Drive file's `modifiedTime` changes or the file disappears from the listing.
+- Demo workspace sample files are isolated from real Google accounts; demo uploads and folders remain local.
 - Offline banner reports the exact number of cached files available.
 
 ### 5. Client-Side Encrypted Note Vault
