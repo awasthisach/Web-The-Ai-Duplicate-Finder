@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { DriveFile } from '../../types';
 import { findDuplicates, getMovableDuplicateFileIds } from '../duplicateEngine';
-import { requiresLiveDriveHashVerification } from '../duplicateVerification';
+import { createHashVerificationUpdate, requiresLiveDriveHashVerification } from '../duplicateVerification';
 
 function makeFile(id: string, overrides: Partial<DriveFile> = {}): DriveFile {
   return {
@@ -89,6 +89,34 @@ describe('duplicate move eligibility', () => {
     ]);
 
     expect(groups).toHaveLength(0);
+    expect(getMovableDuplicateFileIds(groups).size).toBe(0);
+  });
+});
+
+
+describe('SHA-256 verification revision provenance', () => {
+  it('keeps the modified time observed during download instead of a later React state revision', () => {
+    const downloadedRevision = makeFile('drive-a', {
+      isGoogleDriveItem: true,
+      modifiedTime: '2026-12-01T00:00:00.000Z',
+    });
+    const verification = createHashVerificationUpdate(downloadedRevision, 'sha256:abc123');
+    const nowUpdatedRemotely = {
+      ...downloadedRevision,
+      ...verification,
+      modifiedTime: '2026-12-02T00:00:00.000Z',
+    };
+    const otherCurrentRevision = makeFile('drive-b', {
+      isGoogleDriveItem: true,
+      contentHash: 'sha256:abc123',
+      contentHashModifiedTime: '2026-12-02T00:00:00.000Z',
+      modifiedTime: '2026-12-02T00:00:00.000Z',
+    });
+
+    expect(nowUpdatedRemotely.contentHashModifiedTime).toBe('2026-12-01T00:00:00.000Z');
+    const groups = findDuplicates([nowUpdatedRemotely, otherCurrentRevision]);
+    expect(groups).toHaveLength(1);
+    expect(groups[0].confirmed).toBe(false);
     expect(getMovableDuplicateFileIds(groups).size).toBe(0);
   });
 });
