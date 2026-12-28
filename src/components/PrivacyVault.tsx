@@ -34,6 +34,7 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
   const [decryptError, setDecryptError] = useState<string | null>(null);
   const [isDecrypting, setIsDecrypting] = useState(false);
   const [migrationPassphrase, setMigrationPassphrase] = useState('');
+  const [migrationConfirmPassphrase, setMigrationConfirmPassphrase] = useState('');
   const [migrationTargetId, setMigrationTargetId] = useState<string | null>(null);
   const [migrationBusy, setMigrationBusy] = useState(false);
   const [migrationError, setMigrationError] = useState<string | null>(null);
@@ -55,6 +56,7 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
         tags: ['vault', 'aes-gcm-256'],
         description: 'Encrypted with PBKDF2 + AES-GCM-256',
         size: new TextEncoder().encode(noteContent).byteLength,
+        createdTime: new Date().toISOString(),
       };
       const payload = await encryptVaultText(encodeVaultNotePayload(noteContent, metadata), passphrase);
       const newVaultItem: VaultFile = {
@@ -65,7 +67,7 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
         iv: payload.iv,
         salt: payload.salt,
         size: 0,
-        createdTime: new Date().toISOString(),
+        createdTime: '',
         category: 'document',
         tags: [],
       };
@@ -125,6 +127,11 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
       return;
     }
 
+    if (migrationPassphrase !== migrationConfirmPassphrase) {
+      setMigrationError('Passphrases do not match.');
+      return;
+    }
+
     setMigrationBusy(true);
     setMigrationError(null);
     try {
@@ -132,6 +139,7 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
       // Persist the complete replacement before reporting success or hiding the old plaintext.
       await onUpdateVaultFile(migrated);
       setMigrationPassphrase('');
+      setMigrationConfirmPassphrase('');
       setMigrationTargetId(null);
       handleHide(vf.id);
     } catch (err: any) {
@@ -291,7 +299,7 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
                         )}
                       </div>
                       <p className="text-[10px] text-zinc-500">
-                        {vf.formatVersion === 2 && !isUnlocked ? 'Encrypted metadata' : formatBytes(decryptedMetadata[vf.id]?.size ?? vf.size)} • Created {new Date(vf.createdTime).toLocaleDateString()}
+                        {vf.formatVersion === 2 && !isUnlocked ? 'Encrypted metadata' : <>{formatBytes(decryptedMetadata[vf.id]?.size ?? vf.size)} • Created {new Date(decryptedMetadata[vf.id]?.createdTime || vf.createdTime).toLocaleDateString()}</>}
                       </p>
                     </div>
                   </div>
@@ -385,6 +393,14 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
                             {migrationError && (
                               <p className="text-[11px] text-rose-600 dark:text-rose-400">{migrationError}</p>
                             )}
+                            <input
+                              type="password"
+                              value={migrationConfirmPassphrase}
+                              onChange={e => setMigrationConfirmPassphrase(e.target.value)}
+                              placeholder="Confirm new passphrase"
+                              minLength={12}
+                              className="w-full px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs"
+                            />
                             <div className="flex justify-end gap-2">
                               <button
                                 type="button"
@@ -392,6 +408,7 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
                                 onClick={() => {
                                   setMigrationTargetId(null);
                                   setMigrationPassphrase('');
+                                  setMigrationConfirmPassphrase('');
                                   setMigrationError(null);
                                 }}
                                 className="px-2.5 py-1 rounded-lg border border-zinc-200 dark:border-zinc-700 text-[11px]"
@@ -400,7 +417,7 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
                               </button>
                               <button
                                 type="button"
-                                disabled={migrationBusy || migrationPassphrase.length < 12}
+                                disabled={migrationBusy || migrationPassphrase.length < 12 || !migrationConfirmPassphrase}
                                 onClick={() => handleMigrate(vf)}
                                 className="px-3 py-1 rounded-lg bg-amber-600 text-white text-[11px] font-semibold disabled:opacity-50"
                               >
