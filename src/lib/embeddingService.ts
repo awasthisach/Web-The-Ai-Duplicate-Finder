@@ -11,7 +11,7 @@ import { DriveFile } from '../types';
 
 export const TRANSFORMERS_VERSION = '4.4.0';
 export const ONNXRUNTIME_WEB_VERSION = '1.31.1';
-export const TRANSFORMERS_CDN_URL = `https://cdn.jsdelivr.net/npm/@huggingface/transformers@${TRANSFORMERS_VERSION}/dist/transformers.web.min.js`;
+export const TRANSFORMERS_CDN_URL = `https://cdn.jsdelivr.net/npm/@huggingface/transformers@${TRANSFORMERS_VERSION}/dist/transformers.min.js`;
 export const ORT_WASM_CDN_PATH = `https://cdn.jsdelivr.net/npm/onnxruntime-web@${ONNXRUNTIME_WEB_VERSION}/dist/`;
 export const TRANSFORMERS_CACHE_NAME = 'transformers-verified-v1';
 
@@ -22,8 +22,8 @@ export interface ArtifactIntegrityEntry {
 
 export const RUNTIME_ARTIFACT_MANIFEST: Record<string, ArtifactIntegrityEntry> = {
   [TRANSFORMERS_CDN_URL]: {
-    size: 528524,
-    sha256: '7e3daf9b01dc987c4470fb3809d1553601a20c55b1c555dca0640f1dccd42fd1',
+    size: 651545,
+    sha256: '18d9d80795bc14f6ff6e31809c83213a3b851d61b59a259ffa4e1de835729f56',
   },
   [`${ORT_WASM_CDN_PATH}ort-wasm-simd-threaded.mjs`]: {
     size: 24738,
@@ -435,7 +435,7 @@ async function ensureVerifiedOrtWasmPaths(manifest) {
   const [mjsBuf, wasmBuf] = await Promise.all([mjsRes.arrayBuffer(), wasmRes.arrayBuffer()]);
   verifiedOrtWasmPaths = {
     mjs: URL.createObjectURL(new Blob([mjsBuf], { type: 'application/javascript' })),
-    wasm: URL.createObjectURL(new Blob([wasmBuf], { type: 'application/wasm' })),
+    wasmBinary: new Uint8Array(wasmBuf),
   };
   return verifiedOrtWasmPaths;
 }
@@ -473,7 +473,8 @@ async function ensureExtractor(modelId, revision, manifest) {
   if (env.backends?.onnx?.wasm) {
     // Single-threaded so GitHub Pages works without COOP/COEP SharedArrayBuffer headers
     env.backends.onnx.wasm.numThreads = 1;
-    env.backends.onnx.wasm.wasmPaths = ortPaths;
+    env.backends.onnx.wasm.wasmPaths = { mjs: ortPaths.mjs };
+    env.backends.onnx.wasm.wasmBinary = ortPaths.wasmBinary;
   }
 
   const loaded = await pipeline('feature-extraction', modelId, {

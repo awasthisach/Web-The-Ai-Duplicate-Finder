@@ -43,7 +43,7 @@ describe('embeddingService (pinned revision, SHA-256 manifest, worker lifecycle)
   });
 
   it('pins immutable CDN URLs and exact 40-char Hugging Face commit revisions', () => {
-    expect(TRANSFORMERS_CDN_URL).toContain('@4.4.0/dist/transformers.web.min.js');
+    expect(TRANSFORMERS_CDN_URL).toContain('@4.4.0/dist/transformers.min.js');
     expect(ORT_WASM_CDN_PATH).toContain('onnxruntime-web@1.31.1/dist/');
     expect(EMBEDDING_MODELS.multilingual.revision).toMatch(/^[0-9a-f]{40}$/);
     expect(EMBEDDING_MODELS.compact.revision).toMatch(/^[0-9a-f]{40}$/);
