@@ -3,7 +3,7 @@
   "private": true,
   "version": "1.0.0",
   "type": "module",
-  "packageManager": "npm@10",
+  "packageManager": "npm@10.9.4",
   "scripts": {
     "dev": "vite --port=3000 --host=0.0.0.0",
     "build": "NODE_ENV=production vite build",
@@ -14,7 +14,8 @@
     "test:watch": "vitest",
     "test:idb": "vitest run src/lib/__tests__/offlineAndDb.test.ts",
     "check:bundle": "node scripts/check-bundle-size.mjs",
-    "prepare": "git config core.hooksPath .githooks || true"
+    "prepare": "git config core.hooksPath .githooks || true",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
     "@tailwindcss/vite": "4.3.3",
