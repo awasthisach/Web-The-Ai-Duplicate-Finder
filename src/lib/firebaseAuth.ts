@@ -15,6 +15,8 @@ const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
 export const auth = getAuth(app);
 
 export const SCOPES = [
+  'openid',
+  'email',
   'https://www.googleapis.com/auth/drive',
 ];
 
@@ -144,35 +146,48 @@ export const requestGsiToken = (
           const expiresIn = Number(tokenResponse.expires_in) || 3600;
 
           try {
-            const userRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+            const userRes = await fetch('https://openidconnect.googleapis.com/v1/userinfo', {
               headers: { Authorization: `Bearer ${accessToken}` },
             });
-            if (userRes.ok) {
-              const userData = await userRes.json();
-              persistToken(accessToken, expiresIn, undefined, userData.email);
-              settleResolve({
-                user: {
-                  displayName: userData.name || 'Google Drive User',
-                  email: userData.email || '',
-                  photoURL: userData.picture || '',
-                } as any,
-                accessToken,
-              });
-              return;
+            if (!userRes.ok) {
+              throw makeAuthError(
+                'Google could not verify the selected account. Please try signing in again.',
+                'auth/google-userinfo-failed'
+              );
             }
-          } catch {
-            // Fallback
-          }
 
-          persistToken(accessToken, expiresIn);
-          settleResolve({
-            user: {
-              displayName: 'Google Drive User',
-              email: '',
-              photoURL: '',
-            } as any,
-            accessToken,
-          });
+            const userData = await userRes.json();
+            if (
+              userData.email_verified !== true ||
+              typeof userData.email !== 'string' ||
+              !userData.email.trim()
+            ) {
+              throw makeAuthError(
+                'Google did not return a verified email for the selected account.',
+                'auth/unverified-google-email'
+              );
+            }
+
+            persistToken(accessToken, expiresIn, undefined, userData.email);
+            settleResolve({
+              user: {
+                displayName: userData.name || 'Google Drive User',
+                email: userData.email,
+                photoURL: userData.picture || '',
+              } as any,
+              accessToken,
+            });
+          } catch (error) {
+            persistToken(null);
+            settleReject(
+              error instanceof Error && 'code' in error
+                ? error
+                : makeAuthError(
+                    'Unable to verify the selected Google account. Check your connection and try again.',
+                    'auth/google-userinfo-failed'
+                  )
+            );
+          }
         },
         error_callback: (error: any) => {
           if (error?.type === 'popup_failed_to_open') {

@@ -36,7 +36,7 @@ describe('firebaseAuth popup handling', () => {
   });
 
   it('uses a single non-redundant Drive scope', () => {
-    expect(SCOPES).toEqual(['https://www.googleapis.com/auth/drive']);
+    expect(SCOPES).toEqual(['openid', 'email', 'https://www.googleapis.com/auth/drive']);
   });
 
   it('rejects with auth/popup-blocked when GIS fires popup_failed_to_open', async () => {
@@ -148,7 +148,7 @@ describe('firebaseAuth popup handling', () => {
       },
     });
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(
-      JSON.stringify({ email: 'other@example.com' }),
+      JSON.stringify({ email: 'other@example.com', email_verified: true }),
       { status: 200, headers: { 'Content-Type': 'application/json' } }
     )));
 
@@ -180,7 +180,7 @@ describe('firebaseAuth popup handling', () => {
       },
     });
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(
-      JSON.stringify({ email: 'active@example.com', name: 'Active User' }),
+      JSON.stringify({ email: 'active@example.com', email_verified: true, name: 'Active User' }),
       { status: 200, headers: { 'Content-Type': 'application/json' } }
     )));
 
@@ -189,6 +189,48 @@ describe('firebaseAuth popup handling', () => {
       user: { email: 'active@example.com' },
     });
     await expect(getAccessToken()).resolves.toBe('token-for-active-account');
+  });
+
+
+  it('rejects a GIS token when Google does not confirm a verified email', async () => {
+    let capturedConfig: any;
+    const requestAccessToken = vi.fn(() => {
+      void capturedConfig.callback({ access_token: 'token-with-unverified-email', expires_in: 3600 });
+    });
+    vi.stubGlobal('window', {
+      google: { accounts: { oauth2: { initTokenClient: vi.fn(config => {
+        capturedConfig = config;
+        return { requestAccessToken };
+      }) } } },
+    });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(
+      JSON.stringify({ email: 'unverified@example.com', email_verified: false }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    )));
+
+    await expect(requestGsiToken('test-client-id')).rejects.toMatchObject({
+      code: 'auth/unverified-google-email',
+    });
+    await expect(getAccessToken()).resolves.toBeNull();
+  });
+
+  it('fails closed when Google UserInfo cannot be reached', async () => {
+    let capturedConfig: any;
+    const requestAccessToken = vi.fn(() => {
+      void capturedConfig.callback({ access_token: 'token-without-identity', expires_in: 3600 });
+    });
+    vi.stubGlobal('window', {
+      google: { accounts: { oauth2: { initTokenClient: vi.fn(config => {
+        capturedConfig = config;
+        return { requestAccessToken };
+      }) } } },
+    });
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('network unavailable')));
+
+    await expect(requestGsiToken('test-client-id')).rejects.toMatchObject({
+      code: 'auth/google-userinfo-failed',
+    });
+    await expect(getAccessToken()).resolves.toBeNull();
   });
 
   it('reports OAuth revocation failure instead of silently claiming success', async () => {
