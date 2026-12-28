@@ -30,6 +30,7 @@ export async function migrateVaultNoteToV2(
     size: Number.isFinite(legacyFile.size) && legacyFile.size >= 0
       ? legacyFile.size
       : new TextEncoder().encode(decryptedContent).byteLength,
+    createdTime: legacyFile.createdTime,
   };
 
   const encrypted = await encryptVaultText(
@@ -45,6 +46,7 @@ export async function migrateVaultNoteToV2(
     iv: encrypted.iv,
     salt: encrypted.salt,
     size: 0,
+    createdTime: '',
     category: 'document',
     tags: [],
     description: undefined,
