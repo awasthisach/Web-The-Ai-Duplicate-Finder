@@ -775,6 +775,19 @@ export function useDriveApp() {
     showDriveToast('Vault item removed.');
   };
 
+  const handleUpdateVaultFile = async (updatedFile: VaultFile) => {
+    const exists = vaultFiles.some(file => file.id === updatedFile.id);
+    if (!exists) throw new Error('Vault note no longer exists. Reload the Vault and try again.');
+
+    const nextVaultFiles = vaultFiles.map(file =>
+      file.id === updatedFile.id ? updatedFile : file
+    );
+    // Do not replace the in-memory legacy record until IndexedDB confirms commit.
+    await saveAppState('vault', nextVaultFiles);
+    setVaultFiles(nextVaultFiles);
+    showDriveToast('Vault note migrated. Its title and metadata are now encrypted.');
+  };
+
   const handleCorpusChange = useCallback(
     (corpus: DriveCorpus, driveId?: string) => {
       const nextId = driveId || '';
@@ -836,6 +849,7 @@ export function useDriveApp() {
     handleVerifyHashes,
     handleAddVaultFile,
     handleDeleteVaultFile,
+    handleUpdateVaultFile,
     ensureValidToken,
     getAccessToken,
   };
