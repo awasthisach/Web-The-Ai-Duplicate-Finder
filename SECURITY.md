@@ -27,6 +27,7 @@ Drive Semantic Search is a **client-side browser SPA / PWA** that:
 | API retries | Automatic retries are limited to safe `GET`/`HEAD`/`OPTIONS` methods; `403` is retried only for recognized Google rate-limit reasons (or an explicit `Retry-After` header). Mutating requests are not replayed. |
 | Automated security | GitHub CodeQL Code Scanning, Secret Scanning, Dependabot alerts, and CI production `npm audit --omit=dev --audit-level=high` |
 | Offline cache | Real bytes stored in browser IndexedDB (`DriveSemanticOfflineDB`); writes/deletes wait for transaction completion and storage failures are surfaced. A sync invalidates and purges cached Drive bytes when the remote `modifiedTime` changes or the file disappears. Drive blobs are cleared on sign-out when storage permits. |
+| Opt-in ONNX similarity | Disabled by default; runs entirely in a dedicated Web Worker with zero backend. Runtime JS (`@huggingface/transformers@4.4.0`), ORT WASM/MJS (`onnxruntime-web@1.31.1`), and Hugging Face model files (pinned 40-char commit revisions) are SHA-256 verified before caching/execution, fetched with `credentials: 'omit'` and `referrerPolicy: 'no-referrer'`, and capped to exact manifest byte lengths. `script-src` includes `blob:` and `https://cdn.jsdelivr.net` solely as an explicit trade-off to import the verified runtime module inside the worker; XSS defense-in-depth on this origin remains critical. |
 
 ## Reporting a vulnerability
 

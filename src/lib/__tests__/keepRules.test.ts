@@ -9,7 +9,11 @@ import {
   computeSimilarityScore,
 } from '../keepRules';
 import { findDuplicates, DuplicateGroup } from '../duplicateEngine';
-import { undoLastMove, moveDriveFileWithLog } from '../googleDriveService';
+import {
+  undoLastMove,
+  moveDriveFileWithLog,
+  dismissMoveLogEntriesLocked,
+} from '../googleDriveService';
 import * as appDb from '../appDb';
 import { DriveFile } from '../../types';
 
@@ -537,6 +541,104 @@ describe('undoLastMove (drift guard, crash recovery, cleanup isolation & locking
     const res = await undoLastMove('tok-123');
     expect(res.busy).toBe(true);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('deletes pending WAL entry on definite 403 rejection, but retains pending entry on ambiguous 503/network error', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: { message: 'Forbidden' } }), { status: 403 })
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: { message: 'Service Unavailable' } }), { status: 503 })
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(
+      moveDriveFileWithLog('tok-123', {
+        batchId: 'b-403',
+        fileId: 'f-403',
+        fileName: 'Denied.pdf',
+        newParentId: 'dest-1',
+        oldParents: ['orig-1'],
+      })
+    ).rejects.toThrow('Forbidden');
+    expect(await appDb.getMoveLogEntries()).toHaveLength(0);
+
+    let ambiguousErr: any;
+    try {
+      await moveDriveFileWithLog('tok-123', {
+        batchId: 'b-503',
+        fileId: 'f-503',
+        fileName: 'MaybeMoved.pdf',
+        newParentId: 'dest-1',
+        oldParents: ['orig-1'],
+      });
+    } catch (e) {
+      ambiguousErr = e;
+    }
+    expect(ambiguousErr?.pendingRetained).toBe(true);
+    const entries = await appDb.getMoveLogEntries();
+    expect(entries).toHaveLength(1);
+    expect(entries[0].status).toBe('pending');
+    expect(entries[0].fileId).toBe('f-503');
+  });
+
+  it('unblocks an older healthy batch after explicitly dismissing a newer drifted entry', async () => {
+    await appDb.addMoveLogEntries([
+      {
+        batchId: 'b-old',
+        fileId: 'old-1',
+        fileName: 'OldOk.pdf',
+        fromParents: ['orig-old'],
+        toParentId: 'dest-old',
+        actualParents: ['dest-old'],
+        status: 'committed',
+        timestamp: '2026-12-01T00:00:00Z',
+        isGoogleDriveItem: true,
+      },
+      {
+        batchId: 'b-drifted',
+        fileId: 'drift-9',
+        fileName: 'MovedOutside.pdf',
+        fromParents: ['orig-drift'],
+        toParentId: 'dest-drift',
+        actualParents: ['dest-drift'],
+        status: 'committed',
+        timestamp: '2026-12-02T00:00:00Z',
+        isGoogleDriveItem: true,
+      },
+    ]);
+
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.includes('/files/drift-9?') && (init?.method || 'GET') === 'GET') {
+        return new Response(JSON.stringify({ id: 'drift-9', parents: ['external-folder'] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/files/old-1?') && (init?.method || 'GET') === 'GET') {
+        return new Response(JSON.stringify({ id: 'old-1', parents: ['dest-old'] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ id: 'old-1', parents: ['orig-old'] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const first = await undoLastMove('tok-123');
+    expect(first.drifted).toHaveLength(1);
+    const driftedId = first.drifted[0].entry.id!;
+
+    const dismissed = await dismissMoveLogEntriesLocked([driftedId]);
+    expect(dismissed.dismissed).toBe(1);
+
+    const second = await undoLastMove('tok-123');
+    expect(second.undone.map(e => e.fileId)).toEqual(['old-1']);
+    expect(await appDb.getMoveLogEntries()).toHaveLength(0);
   });
 
   it('persists keepRules in appState store alongside existing keys', async () => {

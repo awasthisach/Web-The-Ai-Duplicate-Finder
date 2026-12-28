@@ -471,16 +471,15 @@ export async function moveDriveFileToFolder(
     const err = await res.json().catch(() => ({}));
     const rawMsg: string = err?.error?.message || `Move failed (${res.status}): ${res.statusText}`;
     const reason: string = err?.error?.errors?.[0]?.reason || '';
-    if (
+    const message =
       reason === 'cannotMoveItemOutOfSharedDrive' ||
       rawMsg.toLowerCase().includes('shared drive') ||
       rawMsg.toLowerCase().includes('team drive')
-    ) {
-      throw new Error(
-        'Cannot move this file out of its Shared Drive into another drive or My Drive Root. Select a folder inside the same Shared Drive.'
-      );
-    }
-    throw new Error(rawMsg);
+        ? 'Cannot move this file out of its Shared Drive into another drive or My Drive Root. Select a folder inside the same Shared Drive.'
+        : rawMsg;
+    const moveErr = new Error(message) as Error & { status?: number };
+    moveErr.status = res.status;
+    throw moveErr;
   }
 
   const data = await res.json();
@@ -497,12 +496,18 @@ export interface MoveWithLogResult {
   logWarning?: string;
 }
 
+function isDefiniteRejectedMoveError(err: unknown): boolean {
+  const status = (err as { status?: unknown } | null)?.status;
+  return typeof status === 'number' && status >= 400 && status < 500 && status !== 408;
+}
+
 /**
  * Write-ahead logged Drive Move:
  * 1. Persists a `pending` moveLog record BEFORE mutating Google Drive. If that fails,
  *    no Drive PATCH is sent (fail-closed so Undo history is never silently lost).
- * 2. Calls `moveDriveFileToFolder`. If the remote PATCH fails, removes the `pending`
- *    record and rethrows.
+ * 2. Calls `moveDriveFileToFolder`. Removes the `pending` record ONLY on definite 4xx
+ *    rejections (excluding 408 timeout). Ambiguous network/timeout/5xx errors retain the
+ *    `pending` record so Undo can reconcile against live Drive parents.
  * 3. Promotes the record to `committed` with authoritative `actualParents`. If that
  *    IndexedDB update fails after the remote move succeeded, surfaces `logWarning`
  *    while preserving the `pending` record for drift-safe reconciliation on Undo.
@@ -521,18 +526,27 @@ export async function moveDriveFileWithLog(
   const fromParents = normalizeParents(opts.oldParents);
   const timestamp = opts.timestamp || new Date().toISOString();
 
-  const [pending] = await addMoveLogEntries([
-    {
-      batchId: opts.batchId,
-      fileId: opts.fileId,
-      fileName: opts.fileName,
-      fromParents,
-      toParentId: opts.newParentId,
-      status: 'pending',
-      timestamp,
-      isGoogleDriveItem: true,
-    },
-  ]);
+  let pending: MoveLogEntry;
+  try {
+    [pending] = await addMoveLogEntries([
+      {
+        batchId: opts.batchId,
+        fileId: opts.fileId,
+        fileName: opts.fileName,
+        fromParents,
+        toParentId: opts.newParentId,
+        status: 'pending',
+        timestamp,
+        isGoogleDriveItem: true,
+      },
+    ]);
+  } catch (walErr: any) {
+    const blockedErr = new Error(
+      `Move blocked before contacting Google Drive (local Undo log write failed): ${walErr?.message || 'Storage error'}`
+    ) as Error & { walBlocked?: boolean };
+    blockedErr.walBlocked = true;
+    throw blockedErr;
+  }
 
   let moved: { id: string; parents: string[] };
   try {
@@ -543,10 +557,16 @@ export async function moveDriveFileWithLog(
       fromParents
     );
   } catch (err) {
-    if (typeof pending?.id === 'number') {
+    if (isDefiniteRejectedMoveError(err) && typeof pending?.id === 'number') {
       await removeMoveLogEntries([pending.id]).catch(() => {
         // Pending entry stays for live-parent reconciliation on Undo if cleanup also fails
       });
+    } else if (!isDefiniteRejectedMoveError(err)) {
+      const wrapped = (err instanceof Error ? err : new Error(String(err))) as Error & {
+        pendingRetained?: boolean;
+      };
+      wrapped.pendingRetained = true;
+      throw wrapped;
     }
     throw err;
   }
@@ -608,7 +628,7 @@ function parentSetsEqual(a: string[], b: string[]): boolean {
   return true;
 }
 
-async function withUndoLock<T>(
+export async function runWithUndoLock<T>(
   fn: () => Promise<T>,
   onBusy: () => T
 ): Promise<T> {
@@ -640,6 +660,24 @@ async function withUndoLock<T>(
   } finally {
     undoInFlight = false;
   }
+}
+
+/**
+ * Removes acknowledged drifted/stuck moveLog entries under the shared Undo lock
+ * so older healthy batches are not permanently blocked. Does not touch Google Drive.
+ */
+export async function dismissMoveLogEntriesLocked(
+  ids: number[]
+): Promise<{ dismissed: number; busy?: boolean }> {
+  const validIds = ids.filter((id): id is number => typeof id === 'number');
+  if (validIds.length === 0) return { dismissed: 0 };
+  return runWithUndoLock(
+    async () => {
+      await removeMoveLogEntries(validIds);
+      return { dismissed: validIds.length };
+    },
+    () => ({ dismissed: 0, busy: true })
+  );
 }
 
 /**
@@ -692,7 +730,7 @@ export async function undoLastMove(accessToken: string): Promise<UndoMoveResult>
     ...(busy ? { busy: true } : {}),
   });
 
-  return withUndoLock(
+  return runWithUndoLock(
     async () => {
       const batch = await getLastMoveBatch();
       const result = emptyResult(false);

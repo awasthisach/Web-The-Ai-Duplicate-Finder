@@ -141,6 +141,7 @@ export interface EmbeddingBatchItem {
 export interface EmbeddingBatchResult {
   vectors: Record<string, number[]>;
   verifiedArtifacts: number;
+  integrityVerified?: boolean;
   modelRevision: string;
 }
 
@@ -256,17 +257,25 @@ function findModelOptionById(modelId: string): EmbeddingModelOption {
   return found;
 }
 
-function buildWorkerSource(): string {
+export const ORT_MJS_URL = `${ORT_WASM_CDN_PATH}ort-wasm-simd-threaded.mjs`;
+export const ORT_WASM_URL = `${ORT_WASM_CDN_PATH}ort-wasm-simd-threaded.wasm`;
+
+export function buildWorkerSource(): string {
   return `
 let extractor = null;
 let loadedKey = null;
 let runtimeModule = null;
-let verifiedCount = 0;
+let verifiedOrtWasmPaths = null;
+let activeManifest = {};
+let activeRequestId = null;
+let fetchPatched = false;
+const originalFetch = self.fetch.bind(self);
 const verifiedSet = new Set();
 
 const CACHE_NAME = ${JSON.stringify(TRANSFORMERS_CACHE_NAME)};
 const TRANSFORMERS_URL = ${JSON.stringify(TRANSFORMERS_CDN_URL)};
-const ORT_WASM_PATH = ${JSON.stringify(ORT_WASM_CDN_PATH)};
+const ORT_MJS_URL = ${JSON.stringify(ORT_MJS_URL)};
+const ORT_WASM_URL = ${JSON.stringify(ORT_WASM_URL)};
 
 async function sha256Hex(buffer) {
   const digest = await crypto.subtle.digest('SHA-256', buffer);
@@ -286,6 +295,22 @@ async function verifyBytes(buffer, expected, label) {
   }
 }
 
+function getRequestUrl(input) {
+  if (typeof input === 'string') return input;
+  if (input && typeof input.url === 'string') return input.url;
+  return String(input);
+}
+
+function hasRequiredArtifactsVerified(modelId, revision) {
+  const modelWeightsUrl = 'https://huggingface.co/' + modelId + '/resolve/' + revision + '/onnx/model_quantized.onnx';
+  return (
+    verifiedSet.has(TRANSFORMERS_URL) &&
+    verifiedSet.has(ORT_MJS_URL) &&
+    verifiedSet.has(ORT_WASM_URL) &&
+    verifiedSet.has(modelWeightsUrl)
+  );
+}
+
 async function fetchVerified(url, manifest, contentTypeFallback, reportProgress) {
   const expected = manifest[url];
   if (!expected) {
@@ -301,35 +326,47 @@ async function fetchVerified(url, manifest, contentTypeFallback, reportProgress)
       try {
         await verifyBytes(buf, expected, label);
         verifiedSet.add(url);
-        verifiedCount = verifiedSet.size;
         return new Response(buf, {
           status: 200,
           headers: { 'Content-Type': hit.headers.get('Content-Type') || contentTypeFallback },
         });
       } catch {
-        // Evict tampered or corrupted cache entry before refusing/refetching
+        // Evict tampered or corrupted cache entry before refetching
         await cache.delete(url);
       }
     }
   }
 
-  const res = await fetch(url);
+  const res = await originalFetch(url, {
+    credentials: 'omit',
+    referrerPolicy: 'no-referrer',
+  });
   if (!res.ok) {
     throw new Error('Failed to download ' + label + ' (' + res.status + ' ' + res.statusText + ').');
   }
-  const total = expected.size || Number(res.headers.get('content-length')) || 0;
+  const declaredLen = Number(res.headers.get('content-length') || 0);
+  if (declaredLen > 0 && expected.size > 0 && declaredLen > expected.size) {
+    throw new Error('Integrity mismatch for ' + label + ': content-length ' + declaredLen + ' exceeds expected ' + expected.size + ' bytes.');
+  }
+  const total = expected.size || declaredLen || 0;
   let buffer;
-  if (res.body && typeof res.body.getReader === 'function' && total > 0 && reportProgress) {
+  if (res.body && typeof res.body.getReader === 'function' && total > 0) {
     const reader = res.body.getReader();
     const chunks = [];
     let received = 0;
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
-      chunks.push(value);
       received += value.byteLength;
-      const pct = Math.max(5, Math.min(99, Math.round((received / total) * 100)));
-      reportProgress(pct, 'Downloading ' + label + ' (' + pct + '%)');
+      if (expected.size > 0 && received > expected.size) {
+        await reader.cancel().catch(() => {});
+        throw new Error('Integrity mismatch for ' + label + ': stream exceeded expected ' + expected.size + ' bytes.');
+      }
+      chunks.push(value);
+      if (reportProgress) {
+        const pct = Math.max(5, Math.min(99, Math.round((received / total) * 100)));
+        reportProgress(pct, 'Downloading ' + label + ' (' + pct + '%)');
+      }
     }
     const merged = new Uint8Array(received);
     let offset = 0;
@@ -340,11 +377,13 @@ async function fetchVerified(url, manifest, contentTypeFallback, reportProgress)
     buffer = merged.buffer;
   } else {
     buffer = await res.arrayBuffer();
+    if (expected.size > 0 && buffer.byteLength > expected.size) {
+      throw new Error('Integrity mismatch for ' + label + ': response exceeded expected ' + expected.size + ' bytes.');
+    }
   }
 
   await verifyBytes(buffer, expected, label);
   verifiedSet.add(url);
-  verifiedCount = verifiedSet.size;
 
   const contentType = res.headers.get('Content-Type') || contentTypeFallback;
   const response = new Response(buffer, {
@@ -357,11 +396,56 @@ async function fetchVerified(url, manifest, contentTypeFallback, reportProgress)
   return response;
 }
 
+function installFetchGuard() {
+  if (fetchPatched) return;
+  fetchPatched = true;
+  // Intercept direct self.fetch() calls inside onnxruntime-web as well as Transformers.js.
+  self.fetch = (input, init) => {
+    const reqUrl = getRequestUrl(input);
+    // Allow already-verified local blob: URLs created by this worker (e.g. ORT WASM/MJS blobs).
+    if (reqUrl.startsWith('blob:')) {
+      return originalFetch(input, init);
+    }
+    const method = (init?.method || (input && typeof input.method === 'string' ? input.method : 'GET')).toUpperCase();
+    if (method !== 'GET') {
+      return Promise.reject(new Error('Blocked non-GET request inside ONNX worker: ' + reqUrl));
+    }
+    const fallbackType = reqUrl.endsWith('.wasm')
+      ? 'application/wasm'
+      : reqUrl.endsWith('.mjs') || reqUrl.endsWith('.js')
+        ? 'application/javascript'
+        : 'application/octet-stream';
+    return fetchVerified(reqUrl, activeManifest, fallbackType, (pct, detail) => {
+      self.postMessage({ type: 'progress', requestId: activeRequestId, phase: 'loading', percent: pct, detail });
+    });
+  };
+}
+
+async function ensureVerifiedOrtWasmPaths(manifest) {
+  if (verifiedOrtWasmPaths) return verifiedOrtWasmPaths;
+  self.postMessage({ type: 'progress', requestId: activeRequestId, phase: 'loading', percent: 18, detail: 'Downloading & verifying ONNX WASM runtime…' });
+  const [mjsRes, wasmRes] = await Promise.all([
+    fetchVerified(ORT_MJS_URL, manifest, 'application/javascript', (pct, detail) => {
+      self.postMessage({ type: 'progress', requestId: activeRequestId, phase: 'loading', percent: Math.min(25, pct), detail });
+    }),
+    fetchVerified(ORT_WASM_URL, manifest, 'application/wasm', (pct, detail) => {
+      self.postMessage({ type: 'progress', requestId: activeRequestId, phase: 'loading', percent: Math.min(45, Math.max(20, Math.round(pct * 0.45))), detail });
+    }),
+  ]);
+  const [mjsBuf, wasmBuf] = await Promise.all([mjsRes.arrayBuffer(), wasmRes.arrayBuffer()]);
+  verifiedOrtWasmPaths = {
+    mjs: URL.createObjectURL(new Blob([mjsBuf], { type: 'application/javascript' })),
+    wasm: URL.createObjectURL(new Blob([wasmBuf], { type: 'application/wasm' })),
+  };
+  return verifiedOrtWasmPaths;
+}
+
 async function ensureRuntime(manifest) {
   if (runtimeModule) return runtimeModule;
-  self.postMessage({ type: 'progress', phase: 'loading', percent: 5, detail: 'Downloading & verifying ONNX runtime…' });
+  installFetchGuard();
+  self.postMessage({ type: 'progress', requestId: activeRequestId, phase: 'loading', percent: 5, detail: 'Downloading & verifying ONNX runtime…' });
   const runtimeRes = await fetchVerified(TRANSFORMERS_URL, manifest, 'application/javascript', (pct, detail) => {
-    self.postMessage({ type: 'progress', phase: 'loading', percent: Math.min(20, pct), detail });
+    self.postMessage({ type: 'progress', requestId: activeRequestId, phase: 'loading', percent: Math.min(18, pct), detail });
   });
   const runtimeCode = await runtimeRes.text();
   const runtimeBlobUrl = URL.createObjectURL(new Blob([runtimeCode], { type: 'application/javascript' }));
@@ -375,32 +459,26 @@ async function ensureRuntime(manifest) {
 
 async function ensureExtractor(modelId, revision, manifest) {
   const key = modelId + '@' + revision;
+  activeManifest = manifest || {};
   if (extractor && loadedKey === key) return extractor;
 
-  const mod = await ensureRuntime(manifest);
+  const mod = await ensureRuntime(activeManifest);
+  const ortPaths = await ensureVerifiedOrtWasmPaths(activeManifest);
   const { pipeline, env } = mod;
 
   env.allowLocalModels = false;
   env.useBrowserCache = false; // We manage SHA-256 verified Cache API storage exclusively
   env.useCustomCache = false;
-  env.fetch = (input, init) => {
-    const reqUrl = typeof input === 'string' ? input : (input?.url || String(input));
-    const hasInitMethod = init?.method && init.method.toUpperCase() !== 'GET';
-    if (hasInitMethod) {
-      return Promise.reject(new Error('Blocked non-GET request inside ONNX worker: ' + reqUrl));
-    }
-    return fetchVerified(reqUrl, manifest, 'application/octet-stream', (pct, detail) => {
-      self.postMessage({ type: 'progress', phase: 'loading', percent: pct, detail });
-    });
-  };
+  env.fetch = (input, init) => self.fetch(input, init);
   if (env.backends?.onnx?.wasm) {
     // Single-threaded so GitHub Pages works without COOP/COEP SharedArrayBuffer headers
     env.backends.onnx.wasm.numThreads = 1;
-    env.backends.onnx.wasm.wasmPaths = ORT_WASM_PATH;
+    env.backends.onnx.wasm.wasmPaths = ortPaths;
   }
 
   const loaded = await pipeline('feature-extraction', modelId, {
     revision,
+    device: 'wasm',
     dtype: 'q8',
     progress_callback: (info) => {
       if (!info) return;
@@ -411,27 +489,33 @@ async function ensureExtractor(modelId, revision, manifest) {
       const detail = info.status === 'ready'
         ? 'Model verified & ready'
         : 'Verifying ' + fileLabel + ' (' + pct + '%)';
-      self.postMessage({ type: 'progress', phase: 'loading', percent: pct, detail });
+      self.postMessage({ type: 'progress', requestId: activeRequestId, phase: 'loading', percent: pct, detail });
     },
   });
 
+  const fullyVerified = hasRequiredArtifactsVerified(modelId, revision);
   extractor = loaded;
   loadedKey = key;
   self.postMessage({
     type: 'progress',
+    requestId: activeRequestId,
     phase: 'ready',
     percent: 100,
-    detail: 'Model SHA-256 verified & ready (' + verifiedCount + ' artifacts)',
-    integrityVerified: verifiedCount > 0,
+    detail: fullyVerified
+      ? 'Runtime, WASM & model SHA-256 verified (' + verifiedSet.size + ' artifacts)'
+      : 'Loaded with incomplete verification (' + verifiedSet.size + ' verified artifact(s))',
+    integrityVerified: fullyVerified,
   });
   return extractor;
 }
 
 self.onmessage = async (event) => {
   const { requestId, type, modelId, revision, manifest, items } = event.data || {};
+  activeRequestId = requestId ?? null;
   try {
     if (type === 'embed') {
       const pipe = await ensureExtractor(modelId, revision, manifest || {});
+      const fullyVerified = hasRequiredArtifactsVerified(modelId, revision);
       const vectors = {};
       const list = Array.isArray(items) ? items : [];
       for (let i = 0; i < list.length; i++) {
@@ -441,17 +525,19 @@ self.onmessage = async (event) => {
         const pct = Math.round(((i + 1) / Math.max(1, list.length)) * 100);
         self.postMessage({
           type: 'progress',
+          requestId,
           phase: 'embedding',
           percent: pct,
           detail: 'Embedding metadata ' + (i + 1) + '/' + list.length,
-          integrityVerified: verifiedCount > 0,
+          integrityVerified: fullyVerified,
         });
       }
       self.postMessage({
         type: 'result',
         requestId,
         vectors,
-        verifiedArtifacts: verifiedCount,
+        verifiedArtifacts: verifiedSet.size,
+        integrityVerified: fullyVerified,
         modelRevision: revision,
       });
     }
@@ -461,6 +547,8 @@ self.onmessage = async (event) => {
       requestId,
       message: err?.message || String(err),
     });
+  } finally {
+    if (activeRequestId === requestId) activeRequestId = null;
   }
 };
 `;
@@ -488,7 +576,7 @@ export function createEmbeddingWorkerClient(): EmbeddingWorkerClient {
   let worker: Worker | null = null;
   let workerUrl: string | null = null;
   let nextId = 1;
-  let activeReject: ((err: Error) => void) | null = null;
+  const pendingRejects = new Map<number, (err: Error) => void>();
 
   const ensureWorker = () => {
     if (worker) return worker;
@@ -499,9 +587,10 @@ export function createEmbeddingWorkerClient(): EmbeddingWorkerClient {
   };
 
   const terminate = () => {
-    if (activeReject) {
-      activeReject(new Error('Embedding cancelled.'));
-      activeReject = null;
+    const rejects = Array.from(pendingRejects.values());
+    pendingRejects.clear();
+    for (const reject of rejects) {
+      reject(new Error('Embedding cancelled.'));
     }
     if (worker) {
       worker.terminate();
@@ -519,6 +608,7 @@ export function createEmbeddingWorkerClient(): EmbeddingWorkerClient {
       return Promise.resolve({
         vectors: {},
         verifiedArtifacts: 0,
+        integrityVerified: false,
         modelRevision: model.revision,
       });
     }
@@ -528,18 +618,19 @@ export function createEmbeddingWorkerClient(): EmbeddingWorkerClient {
     const requestId = nextId++;
 
     return new Promise((resolve, reject) => {
-      activeReject = reject;
+      pendingRejects.set(requestId, reject);
 
       const cleanup = () => {
         w.removeEventListener('message', onMessage);
         w.removeEventListener('error', onError);
-        if (activeReject === reject) activeReject = null;
+        pendingRejects.delete(requestId);
       };
 
       const onMessage = (event: MessageEvent) => {
         const data = event.data;
         if (!data) return;
         if (data.type === 'progress') {
+          if (typeof data.requestId === 'number' && data.requestId !== requestId) return;
           onProgress?.({
             phase: data.phase,
             percent: data.percent,
@@ -554,6 +645,7 @@ export function createEmbeddingWorkerClient(): EmbeddingWorkerClient {
           resolve({
             vectors: data.vectors || {},
             verifiedArtifacts: Number(data.verifiedArtifacts) || 0,
+            integrityVerified: Boolean(data.integrityVerified),
             modelRevision: data.modelRevision || model.revision,
           });
         } else if (data.type === 'error') {

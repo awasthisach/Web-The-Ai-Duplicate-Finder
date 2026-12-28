@@ -18,6 +18,8 @@ import {
   moveDriveFileToFolder,
   moveDriveFileWithLog,
   undoLastMove,
+  runWithUndoLock,
+  dismissMoveLogEntriesLocked,
   uploadFileToDrive,
   toggleStarInDrive,
   downloadDriveFileBytes,
@@ -110,6 +112,9 @@ export function useDriveApp() {
   const [verifyBusy, setVerifyBusy] = useState<boolean>(false);
   const [canUndoMove, setCanUndoMove] = useState<boolean>(false);
   const [undoBusy, setUndoBusy] = useState<boolean>(false);
+  const [stuckUndoEntries, setStuckUndoEntries] = useState<
+    Array<{ id: number; fileName: string; reason: string }>
+  >([]);
 
   const [syncStats, setSyncStats] = useState<{
     status: string;
@@ -576,8 +581,8 @@ export function useDriveApp() {
   const handleMoveFilesToFolder = async (
     fileIds: string[],
     targetFolderId: string | undefined
-  ) => {
-    if (fileIds.length === 0) return;
+  ): Promise<string[]> => {
+    if (fileIds.length === 0) return [];
 
     const idSet = new Set(fileIds);
     const targets = files.filter(f => idSet.has(f.id));
@@ -590,7 +595,7 @@ export function useDriveApp() {
 
     if (driveTargets.length > 0 && googleAccessToken && !token) {
       showDriveToast('Sign in expired. Please reconnect Google Drive to move files.');
-      return;
+      return [];
     }
 
     const batchId =
@@ -609,7 +614,7 @@ export function useDriveApp() {
               : await getMyDriveRootId(token);
         } catch (err: any) {
           showDriveToast(`Could not resolve root folder ID: ${err?.message || 'Drive API error'}`);
-          return;
+          return [];
         }
       }
 
@@ -626,6 +631,8 @@ export function useDriveApp() {
         isGoogleDriveItem: boolean;
       }> = [];
       let failCount = 0;
+      let walBlockedCount = 0;
+      let pendingRetainedCount = 0;
       let logWarningCount = 0;
 
       for (const file of driveTargets) {
@@ -647,7 +654,15 @@ export function useDriveApp() {
           }
         } catch (err: any) {
           console.warn(`Move failed for ${file.name}:`, err);
-          failCount++;
+          if (err?.walBlocked) {
+            walBlockedCount++;
+          } else {
+            failCount++;
+            if (err?.pendingRetained) {
+              pendingRetainedCount++;
+              setCanUndoMove(true);
+            }
+          }
         }
       }
 
@@ -689,14 +704,31 @@ export function useDriveApp() {
           });
       }
 
-      const movedCount = updatedParentsMap.size + localTargetIds.size;
-      const parts = [`Moved ${movedCount} file(s) on Google Drive`];
+      const movedIds = [...updatedParentsMap.keys(), ...localTargetIds];
+      const driveMovedCount = updatedParentsMap.size;
+      const localMovedCount = localTargetIds.size;
+      const parts: string[] = [];
+      if (driveMovedCount > 0 && localMovedCount > 0) {
+        parts.push(`Moved ${driveMovedCount} file(s) on Google Drive and ${localMovedCount} local file(s)`);
+      } else if (driveMovedCount > 0) {
+        parts.push(`Moved ${driveMovedCount} file(s) on Google Drive`);
+      } else if (localMovedCount > 0) {
+        parts.push(`Moved ${localMovedCount} local file(s)`);
+      } else {
+        parts.push('No files were moved');
+      }
+      if (walBlockedCount > 0) {
+        parts.push(`${walBlockedCount} blocked locally (Undo log write failed before contacting Drive)`);
+      }
       if (failCount > 0) parts.push(`${failCount} failed`);
+      if (pendingRetainedCount > 0) {
+        parts.push(`${pendingRetainedCount} pending WAL entry(ies) kept for Undo reconciliation`);
+      }
       if (logWarningCount > 0) {
         parts.push(`${logWarningCount} Undo log warning(s) — pending record retained for recovery`);
       }
       showDriveToast(parts.join('; ') + '.');
-      return;
+      return movedIds;
     }
 
     // Demo / local-only mode
@@ -716,15 +748,45 @@ export function useDriveApp() {
         idSet.has(f.id) ? { ...f, parents: targetFolderId ? [targetFolderId] : [] } : f
       )
     );
+    let logWriteFailed = false;
     if (localLogEntries.length > 0) {
       await addMoveLogEntries(localLogEntries)
         .then(() => setCanUndoMove(true))
         .catch(err => {
+          logWriteFailed = true;
           console.warn('Failed to persist local move log:', err);
-          showDriveToast(`Moved ${fileIds.length} file(s) locally, but Undo log write failed.`);
         });
     }
-    showDriveToast(`Moved ${fileIds.length} file(s) (Demo/local mode).`);
+    showDriveToast(
+      logWriteFailed
+        ? `Moved ${targets.length} file(s) locally, but Undo log write failed.`
+        : `Moved ${targets.length} file(s) (Demo/local mode).`
+    );
+    return targets.map(f => f.id);
+  };
+
+  const handleDismissStuckUndoEntries = async (ids: number[]) => {
+    if (undoBusy || ids.length === 0) return;
+    setUndoBusy(true);
+    try {
+      const res = await dismissMoveLogEntriesLocked(ids);
+      if (res.busy) {
+        showDriveToast('Another tab is running Undo right now. Please wait and try again.');
+        return;
+      }
+      const dismissedSet = new Set(ids);
+      setStuckUndoEntries(prev => prev.filter(item => !dismissedSet.has(item.id)));
+      showDriveToast(
+        `Dismissed ${res.dismissed} stuck Undo log entry(ies). Older moves can now be undone.`
+      );
+    } catch (err: any) {
+      showDriveToast(
+        `Could not dismiss stuck Undo log entry(ies): ${err?.message || 'Storage error'}`
+      );
+    } finally {
+      setCanUndoMove(await hasMoveLogEntries().catch(() => false));
+      setUndoBusy(false);
+    }
   };
 
   const handleUndoLastMove = async () => {
@@ -734,30 +796,53 @@ export function useDriveApp() {
       const batch = await getLastMoveBatch();
       if (batch.length === 0) {
         setCanUndoMove(false);
+        setStuckUndoEntries([]);
         showDriveToast('No previous move to undo.');
         return;
       }
 
       const hasDriveItems = batch.some(entry => entry.isGoogleDriveItem !== false);
       if (!hasDriveItems) {
-        const restoreMap = new Map<string, string[]>();
-        const idsToRemove: number[] = [];
-        for (const entry of batch) {
-          restoreMap.set(entry.fileId, [...(entry.fromParents || [])]);
-          if (typeof entry.id === 'number') idsToRemove.push(entry.id);
-        }
-        setFiles(prev =>
-          prev.map(f =>
-            restoreMap.has(f.id) ? { ...f, parents: restoreMap.get(f.id)! } : f
-          )
+        const localOutcome = await runWithUndoLock(
+          async () => {
+            const latestBatch = await getLastMoveBatch();
+            const localOnly = latestBatch.filter(e => e.isGoogleDriveItem === false);
+            const restoreMap = new Map<string, string[]>();
+            const idsToRemove: number[] = [];
+            for (const entry of localOnly) {
+              restoreMap.set(entry.fileId, [...(entry.fromParents || [])]);
+              if (typeof entry.id === 'number') idsToRemove.push(entry.id);
+            }
+            if (restoreMap.size === 0) {
+              return { busy: false, restored: 0, cleanupError: undefined as string | undefined };
+            }
+            setFiles(prev =>
+              prev.map(f =>
+                restoreMap.has(f.id) ? { ...f, parents: restoreMap.get(f.id)! } : f
+              )
+            );
+            try {
+              await removeMoveLogEntries(idsToRemove);
+              return { busy: false, restored: restoreMap.size, cleanupError: undefined };
+            } catch (cleanupErr: any) {
+              return {
+                busy: false,
+                restored: restoreMap.size,
+                cleanupError: cleanupErr?.message || 'Storage error',
+              };
+            }
+          },
+          () => ({ busy: true, restored: 0, cleanupError: undefined as string | undefined })
         );
-        try {
-          await removeMoveLogEntries(idsToRemove);
-          showDriveToast(`Undid move for ${restoreMap.size} file(s) (Demo/local mode).`);
-        } catch (cleanupErr: any) {
+        if (localOutcome.busy) {
+          showDriveToast('Another tab or action is already running Undo. Please wait and try again.');
+        } else if (localOutcome.cleanupError) {
           showDriveToast(
-            `Undid move locally for ${restoreMap.size} file(s), but log cleanup failed: ${cleanupErr?.message || 'Storage error'}`
+            `Undid move locally for ${localOutcome.restored} file(s), but log cleanup failed: ${localOutcome.cleanupError}`
           );
+        } else {
+          setStuckUndoEntries([]);
+          showDriveToast(`Undid move for ${localOutcome.restored} file(s) (Demo/local mode).`);
         }
         return;
       }
@@ -794,6 +879,36 @@ export function useDriveApp() {
           )
         );
       }
+
+      const nextStuck: Array<{ id: number; fileName: string; reason: string }> = [];
+      for (const drift of result.drifted) {
+        if (typeof drift.entry.id === 'number') {
+          nextStuck.push({
+            id: drift.entry.id,
+            fileName: drift.entry.fileName,
+            reason: drift.reason,
+          });
+        }
+      }
+      for (const cf of result.cleanupFailed) {
+        if (typeof cf.entry.id === 'number') {
+          nextStuck.push({
+            id: cf.entry.id,
+            fileName: cf.entry.fileName,
+            reason: `Cleanup pending: ${cf.error}`,
+          });
+        }
+      }
+      for (const fail of result.failed) {
+        if (typeof fail.entry.id === 'number') {
+          nextStuck.push({
+            id: fail.entry.id,
+            fileName: fail.entry.fileName,
+            reason: fail.error,
+          });
+        }
+      }
+      setStuckUndoEntries(nextStuck);
 
       const parts: string[] = [];
       const undoneCount = result.undone.length + result.skippedLocal.length;
@@ -1119,6 +1234,7 @@ export function useDriveApp() {
     verifyBusy,
     canUndoMove,
     undoBusy,
+    stuckUndoEntries,
     userProfile,
     showDriveToast,
     handleUploadFile,
@@ -1132,6 +1248,7 @@ export function useDriveApp() {
     handleCreateFolder,
     handleMoveFilesToFolder,
     handleUndoLastMove,
+    handleDismissStuckUndoEntries,
     handleToggleStar,
     handleToggleOffline,
     handleVerifyHashes,

@@ -60,10 +60,12 @@ interface DuplicateFinderProps {
   verifyBusy?: boolean;
   folders?: FolderItem[];
   rootLabel?: string;
-  onMoveToFolder?: (fileIds: string[], targetFolderId: string | undefined) => Promise<void>;
+  onMoveToFolder?: (fileIds: string[], targetFolderId: string | undefined) => Promise<string[] | void>;
   onUndoLastMove?: () => Promise<void>;
   canUndoMove?: boolean;
   undoBusy?: boolean;
+  stuckUndoEntries?: Array<{ id: number; fileName: string; reason: string }>;
+  onDismissStuckUndo?: (ids: number[]) => Promise<void>;
 }
 
 function formatFileSizeOrType(file: DriveFile): string {
@@ -96,6 +98,8 @@ export const DuplicateFinder: React.FC<DuplicateFinderProps> = ({
   onUndoLastMove,
   canUndoMove = false,
   undoBusy = false,
+  stuckUndoEntries = [],
+  onDismissStuckUndo,
 }) => {
   const [selectedDuplicates, setSelectedDuplicates] = useState<Set<string>>(() => new Set());
   const [keepRules, setKeepRules] = useState<KeepRules>(DEFAULT_KEEP_RULES);
@@ -339,10 +343,9 @@ export const DuplicateFinder: React.FC<DuplicateFinderProps> = ({
         evt => setNeuralProgress(evt)
       );
       setNeuralVectors(prev => ({ ...prev, ...computed.vectors }));
-      const verifiedMsg =
-        computed.verifiedArtifacts > 0
-          ? `SHA-256 verified (${computed.verifiedArtifacts} artifact(s))`
-          : 'unverified artifact count';
+      const verifiedMsg = computed.integrityVerified
+        ? `runtime, WASM & model SHA-256 verified (${computed.verifiedArtifacts} artifact(s))`
+        : `incomplete verification (${computed.verifiedArtifacts} verified artifact(s))`;
       setNeuralStatus(
         `Neural similarity ready for ${candidateFiles.length} candidate file(s) (${activeModel.label} @ ${computed.modelRevision.slice(0, 7)}, ${verifiedMsg}).`
       );
@@ -502,17 +505,23 @@ export const DuplicateFinder: React.FC<DuplicateFinderProps> = ({
     }
 
     const ids = filesToMove.map(f => f.id);
+    let movedIds: string[] = ids;
     if (onMoveToFolder) {
-      await onMoveToFolder(ids, chosenFolderId);
+      const result = await onMoveToFolder(ids, chosenFolderId);
+      if (Array.isArray(result)) {
+        movedIds = result;
+      }
     } else {
       onMoveFiles(filesToMove);
     }
 
-    setSelectedDuplicates(prev => {
-      const next = new Set(prev);
-      for (const id of ids) next.delete(id);
-      return next;
-    });
+    if (movedIds.length > 0) {
+      setSelectedDuplicates(prev => {
+        const next = new Set(prev);
+        for (const id of movedIds) next.delete(id);
+        return next;
+      });
+    }
   };
 
   const selectedTargetLabel = confirmTargetFolderId
@@ -909,6 +918,45 @@ export const DuplicateFinder: React.FC<DuplicateFinderProps> = ({
           </div>
         )}
       </section>
+
+      {stuckUndoEntries.length > 0 && (
+        <div
+          role="alert"
+          className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 text-xs text-rose-900 dark:text-rose-200"
+        >
+          <div className="space-y-1 min-w-0">
+            <div className="flex items-center gap-1.5 font-bold">
+              <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>
+                Undo paused for {stuckUndoEntries.length} drifted/failed log entry(ies)
+              </span>
+            </div>
+            <ul className="list-disc pl-5 space-y-0.5 text-[11px]">
+              {stuckUndoEntries.slice(0, 5).map(entry => (
+                <li key={entry.id}>
+                  <span className="font-semibold">{entry.fileName}:</span> {entry.reason}
+                </li>
+              ))}
+              {stuckUndoEntries.length > 5 && (
+                <li>…and {stuckUndoEntries.length - 5} more entry(ies).</li>
+              )}
+            </ul>
+            <p className="text-[11px] opacity-80">
+              Dismissing removes only the local Undo log record so older moves can be undone. Your Google Drive files are never modified or deleted.
+            </p>
+          </div>
+          {onDismissStuckUndo && (
+            <button
+              type="button"
+              disabled={undoBusy}
+              onClick={() => void onDismissStuckUndo(stuckUndoEntries.map(e => e.id))}
+              className="shrink-0 self-start px-3 py-1.5 rounded-lg border border-rose-400 dark:border-rose-700 bg-white dark:bg-zinc-900 text-rose-800 dark:text-rose-200 text-[11px] font-bold hover:bg-rose-100 dark:hover:bg-rose-950/60 disabled:opacity-40 cursor-pointer"
+            >
+              Dismiss &amp; unlock Undo
+            </button>
+          )}
+        </div>
+      )}
 
       {(blockedManualGroups.length > 0 || guardWarning) && (
         <div

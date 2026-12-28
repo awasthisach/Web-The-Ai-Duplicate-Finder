@@ -3,8 +3,11 @@ import {
   EMBEDDING_MODELS,
   TRANSFORMERS_CDN_URL,
   ORT_WASM_CDN_PATH,
+  ORT_MJS_URL,
+  ORT_WASM_URL,
   TRANSFORMERS_CACHE_NAME,
   buildPinnedArtifactManifest,
+  buildWorkerSource,
   verifyArtifactIntegrity,
   sha256Hex,
   buildFileEmbeddingText,
@@ -183,5 +186,138 @@ describe('embeddingService (pinned revision, SHA-256 manifest, worker lifecycle)
     const removed = await clearBrowserModelCache();
     expect(removed).toBe(true);
     expect(deleteMock).toHaveBeenCalledWith(TRANSFORMERS_CACHE_NAME);
+  });
+
+  it('rejects ALL concurrent pending embed() calls on terminate() without leaking promises', async () => {
+    class HangingWorker {
+      addEventListener() {}
+      removeEventListener() {}
+      postMessage() {}
+      terminate() {}
+    }
+    vi.stubGlobal('Worker', HangingWorker);
+    const client = createEmbeddingWorkerClient();
+
+    const p1 = client.embed(EMBEDDING_MODELS.compact.id, [{ key: 'k1', text: 'First' }]);
+    const p2 = client.embed(EMBEDDING_MODELS.compact.id, [{ key: 'k2', text: 'Second' }]);
+    client.terminate();
+
+    await expect(p1).rejects.toThrow('Embedding cancelled.');
+    await expect(p2).rejects.toThrow('Embedding cancelled.');
+  });
+
+  it('executes worker fetchVerified & self.fetch guard (unpinned block, tampered cache eviction, stream cap, omit credentials)', async () => {
+    const src = buildWorkerSource();
+    const goodBytes = new TextEncoder().encode('hello-verified-artifact').buffer;
+    const goodHash = await sha256Hex(goodBytes);
+    const badBytes = new TextEncoder().encode('tampered-bytes-12345678').buffer;
+
+    const testUrl = TRANSFORMERS_CDN_URL;
+    const manifest = {
+      [testUrl]: { size: goodBytes.byteLength, sha256: goodHash },
+    };
+
+    const cacheStore = new Map<string, Response>();
+    cacheStore.set(testUrl, new Response(badBytes, { status: 200 }));
+    const deletedUrls: string[] = [];
+    const mockCaches = {
+      open: async () => ({
+        match: async (u: string) => cacheStore.get(u)?.clone(),
+        put: async (u: string, r: Response) => {
+          cacheStore.set(u, r);
+        },
+        delete: async (u: string) => {
+          deletedUrls.push(u);
+          cacheStore.delete(u);
+        },
+      }),
+    };
+
+    const fetchCalls: Array<{ url: string; init?: RequestInit }> = [];
+    const mockSelf: any = {
+      postMessage: vi.fn(),
+      fetch: vi.fn(async (url: string, init?: RequestInit) => {
+        fetchCalls.push({ url, init });
+        if (url === 'blob:verified-local') {
+          return new Response('ok', { status: 200 });
+        }
+        return new Response(goodBytes, {
+          status: 200,
+          headers: { 'Content-Type': 'application/javascript' },
+        });
+      }),
+    };
+
+    const harness = new Function(
+      'self',
+      'caches',
+      'crypto',
+      'URL',
+      'Blob',
+      'Response',
+      `${src}\nreturn { fetchVerified, installFetchGuard, hasRequiredArtifactsVerified, setManifest: (m) => { activeManifest = m; }, verifiedSet };`
+    );
+    const api = harness(mockSelf, mockCaches, globalThis.crypto, URL, Blob, Response);
+
+    // 1. Unpinned URL fails closed before any network call
+    await expect(api.fetchVerified('https://evil.example/model.onnx', manifest, 'application/octet-stream'))
+      .rejects.toThrow(/Blocked unpinned/);
+    expect(fetchCalls).toHaveLength(0);
+
+    // 2. Tampered cache entry is evicted and replaced with verified network bytes fetched with omitted credentials
+    const res = await api.fetchVerified(testUrl, manifest, 'application/javascript');
+    expect(await res.text()).toBe('hello-verified-artifact');
+    expect(deletedUrls).toContain(testUrl);
+    expect(fetchCalls[0].init).toMatchObject({
+      credentials: 'omit',
+      referrerPolicy: 'no-referrer',
+    });
+
+    // 3. Oversized stream cancels reader and throws before buffering unbounded bytes
+    const cancelSpy = vi.fn().mockResolvedValue(undefined);
+    const oversizedUrl = 'https://huggingface.co/test/oversized.bin';
+    const oversizedManifest = {
+      [oversizedUrl]: { size: 4, sha256: goodHash },
+    };
+    mockSelf.fetch = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      statusText: 'OK',
+      headers: new Headers({ 'content-length': '0' }),
+      body: {
+        getReader: () => {
+          let sent = false;
+          return {
+            read: async () => {
+              if (sent) return { done: true, value: undefined };
+              sent = true;
+              return { done: false, value: new Uint8Array(10) };
+            },
+            cancel: cancelSpy,
+          };
+        },
+      },
+    }));
+    const apiOversize = harness(mockSelf, mockCaches, globalThis.crypto, URL, Blob, Response);
+    await expect(apiOversize.fetchVerified(oversizedUrl, oversizedManifest, 'application/octet-stream'))
+      .rejects.toThrow(/exceeded expected 4 bytes/);
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
+
+    // 4. installFetchGuard blocks non-GET and unpinned self.fetch calls while allowing verified blob: URLs
+    api.setManifest(manifest);
+    api.installFetchGuard();
+    await expect(mockSelf.fetch(testUrl, { method: 'POST' })).rejects.toThrow(/Blocked non-GET/);
+    await expect(mockSelf.fetch('https://evil.example/ort.wasm')).rejects.toThrow(/Blocked unpinned/);
+    await expect(mockSelf.fetch('blob:verified-local')).resolves.toBeInstanceOf(Response);
+
+    // 5. hasRequiredArtifactsVerified stays false until runtime JS, ORT .mjs, ORT .wasm, and model weights are ALL verified
+    const modelId = EMBEDDING_MODELS.compact.id;
+    const rev = EMBEDDING_MODELS.compact.revision;
+    expect(api.hasRequiredArtifactsVerified(modelId, rev)).toBe(false);
+    api.verifiedSet.add(ORT_MJS_URL);
+    api.verifiedSet.add(ORT_WASM_URL);
+    expect(api.hasRequiredArtifactsVerified(modelId, rev)).toBe(false);
+    api.verifiedSet.add(`https://huggingface.co/${modelId}/resolve/${rev}/onnx/model_quantized.onnx`);
+    expect(api.hasRequiredArtifactsVerified(modelId, rev)).toBe(true);
   });
 });

@@ -51,11 +51,11 @@ export default function App() {
     driveTruncated, driveNotification, setDriveNotification,
     authErrorModalOpen, setAuthErrorModalOpen, authErrorMessage,
     activeTab, setActiveTab, syncStats, previewFile, setPreviewFile,
-    moveTargetFiles, setMoveTargetFiles, verifyBusy, canUndoMove, undoBusy, userProfile,
+    moveTargetFiles, setMoveTargetFiles, verifyBusy, canUndoMove, undoBusy, stuckUndoEntries, userProfile,
     showDriveToast,
     handleUploadFile, handleUploadToDrive, handleConnectDemoDrive,
     handleGoogleSignIn, handleGsiSignIn, handleGoogleSignOut, handleSyncGoogleDrive,
-    handleCorpusChange, handleCreateFolder, handleMoveFilesToFolder, handleUndoLastMove,
+    handleCorpusChange, handleCreateFolder, handleMoveFilesToFolder, handleUndoLastMove, handleDismissStuckUndoEntries,
     handleToggleStar, handleToggleOffline, handleVerifyHashes,
     handleAddVaultFile, handleDeleteVaultFile, handleUpdateVaultFile,
   } = useDriveApp();
@@ -265,7 +265,9 @@ export default function App() {
             folders={folders}
             onUploadFile={handleUploadFile}
             onUploadToDrive={handleUploadToDrive}
-            onMoveFilesToFolder={handleMoveFilesToFolder}
+            onMoveFilesToFolder={async (ids, folderId) => {
+              await handleMoveFilesToFolder(ids, folderId);
+            }}
             onCreateFolder={handleCreateFolder}
             onToggleStar={handleToggleStar}
             onToggleOffline={handleToggleOffline}
@@ -322,6 +324,8 @@ export default function App() {
               onUndoLastMove={handleUndoLastMove}
               canUndoMove={canUndoMove}
               undoBusy={undoBusy}
+              stuckUndoEntries={stuckUndoEntries}
+              onDismissStuckUndo={handleDismissStuckUndoEntries}
             />
           </React.Suspense>
         )}
