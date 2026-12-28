@@ -29,6 +29,7 @@ provider.setCustomParameters({
 // Keep OAuth access tokens in memory only (never in sessionStorage/localStorage)
 let cachedAccessToken: string | null = null;
 let tokenExpiresAt: number = 0;
+let cachedTokenUid: string | null = null;
 let isSigningIn = false;
 
 function isInIframe(): boolean {
@@ -46,13 +47,16 @@ function makeAuthError(message: string, code: string): Error & { code: string } 
   return err;
 }
 
-function persistToken(token: string | null, expiresInSeconds?: number) {
+function persistToken(token: string | null, expiresInSeconds?: number, userUid?: string) {
   cachedAccessToken = token;
-  if (token && expiresInSeconds && expiresInSeconds > 0) {
-    tokenExpiresAt = Date.now() + expiresInSeconds * 1000;
-  } else if (!token) {
-    tokenExpiresAt = 0;
-  }
+  cachedTokenUid = token ? userUid || null : null;
+  tokenExpiresAt = token && expiresInSeconds && expiresInSeconds > 0
+    ? Date.now() + expiresInSeconds * 1000
+    : 0;
+}
+
+export function isTokenBoundToUser(tokenUid: string | null, userUid: string): boolean {
+  return tokenUid !== null && tokenUid === userUid;
 }
 
 function isTokenExpired(): boolean {
@@ -202,7 +206,7 @@ export const initAuth = (
       if (result) {
         const credential = GoogleAuthProvider.credentialFromResult(result);
         if (credential?.accessToken) {
-          persistToken(credential.accessToken, 3600);
+          persistToken(credential.accessToken, 3600, result.user.uid);
           notifySuccess(result.user, cachedAccessToken!);
         }
       }
@@ -213,7 +217,7 @@ export const initAuth = (
 
   return onAuthStateChanged(auth, async (user: User | null) => {
     if (user) {
-      if (cachedAccessToken && !isTokenExpired()) {
+      if (cachedAccessToken && !isTokenExpired() && isTokenBoundToUser(cachedTokenUid, user.uid)) {
         if (!isSigningIn) notifySuccess(user, cachedAccessToken);
       } else if (!isSigningIn) {
         lastNotifiedUid = null;
@@ -242,11 +246,8 @@ export const googleSignIn = async (): Promise<{
     const credential = GoogleAuthProvider.credentialFromResult(result);
     const token = credential?.accessToken;
     if (token) {
-      persistToken(token, 3600);
+      persistToken(token, 3600, result.user.uid);
       return { user: result.user, accessToken: token };
-    }
-    if (cachedAccessToken && !isTokenExpired()) {
-      return { user: result.user, accessToken: cachedAccessToken };
     }
     throw makeAuthError(
       'Signed in with Google, but no Drive access token was returned. Please try Direct Google Sign-In (GIS).',
@@ -349,8 +350,8 @@ export const getAccessToken = async (): Promise<string | null> => {
   return cachedAccessToken;
 };
 
-export const setCachedAccessToken = (token: string | null, expiresInSeconds?: number) => {
-  persistToken(token, expiresInSeconds);
+export const setCachedAccessToken = (token: string | null, expiresInSeconds?: number, userUid?: string) => {
+  persistToken(token, expiresInSeconds, userUid);
 };
 
 /**
