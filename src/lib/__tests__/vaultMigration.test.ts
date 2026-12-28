@@ -40,6 +40,7 @@ describe('legacy vault note migration', () => {
         tags: ['private'],
         description: 'Old description',
         size: 31,
+        createdTime: legacyNote.createdTime,
       },
     });
   });
