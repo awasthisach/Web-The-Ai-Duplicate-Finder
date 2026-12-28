@@ -29,6 +29,8 @@ export const MoveToFolderModal: React.FC<MoveToFolderModalProps> = ({
   const [moveBusy, setMoveBusy] = useState(false);
   const dialogRef = useRef<HTMLDivElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     if (!isOpen) return;
@@ -44,7 +46,7 @@ export const MoveToFolderModal: React.FC<MoveToFolderModalProps> = ({
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault();
-        onClose();
+        onCloseRef.current();
         return;
       }
       if (event.key !== 'Tab') return;
@@ -70,7 +72,7 @@ export const MoveToFolderModal: React.FC<MoveToFolderModalProps> = ({
       document.removeEventListener('keydown', handleKeyDown);
       previouslyFocused?.focus();
     };
-  }, [isOpen, onClose]);
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
