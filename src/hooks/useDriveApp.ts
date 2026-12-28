@@ -26,7 +26,7 @@ import {
 import { computeSha256Hex } from '../lib/vaultCrypto';
 import { getOfflineBlob, saveOfflineBlob, removeOfflineBlob, removeOfflineBlobs } from '../lib/offlineCache';
 import { loadAppState, saveAppState } from '../lib/appDb';
-import { requiresLiveDriveHashVerification } from '../lib/duplicateVerification';
+import { createHashVerificationUpdate, requiresLiveDriveHashVerification } from '../lib/duplicateVerification';
 
 const LEGACY_LS_FILES = 'drive_app_files_v2';
 const LEGACY_LS_FOLDERS = 'drive_app_folders_v2';
@@ -745,7 +745,7 @@ export function useDriveApp() {
 
       const idSet = new Set(fileIds);
       const targets = files.filter(f => idSet.has(f.id));
-      const hashed = new Map<string, string>();
+      const hashed = new Map<string, ReturnType<typeof createHashVerificationUpdate>>();
       let skippedShortcuts = 0;
       let failed = 0;
 
@@ -771,7 +771,7 @@ export function useDriveApp() {
             }
             const { bytes } = await downloadDriveFileBytes(token, file.id, file.mimeType);
             const hex = await computeSha256Hex(bytes);
-            hashed.set(file.id, `sha256:${hex}`);
+            hashed.set(file.id, createHashVerificationUpdate(file, `sha256:${hex}`));
             continue;
           }
 
@@ -791,12 +791,9 @@ export function useDriveApp() {
       if (hashed.size > 0) {
         setFiles(prev =>
           prev.map(f => {
-            if (!hashed.has(f.id)) return f;
-            return {
-              ...f,
-              contentHash: hashed.get(f.id)!,
-              contentHashModifiedTime: f.isGoogleDriveItem ? f.modifiedTime : undefined,
-            };
+            const verification = hashed.get(f.id);
+            if (!verification) return f;
+            return { ...f, ...verification };
           })
         );
         showDriveToast(
