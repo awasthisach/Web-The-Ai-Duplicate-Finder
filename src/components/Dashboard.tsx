@@ -385,7 +385,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 </button>
               </div>
             </div>
-          </div>
+          </article>
         ))}
       </div>
 
