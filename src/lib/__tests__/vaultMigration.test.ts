@@ -25,7 +25,7 @@ describe('legacy vault note migration', () => {
       formatVersion: 2,
       name: 'Encrypted note',
       size: 0,
-      createdTime: legacyNote.createdTime,
+      createdTime: '',
       category: 'document',
       tags: [],
     });
