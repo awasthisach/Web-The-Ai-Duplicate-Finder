@@ -1,6 +1,8 @@
 name: Playwright Lockfile Bootstrap
 
 on:
+  push:
+    branches: ["hardening/offline-vault-auth-retries"]
   pull_request:
     branches: ["main"]
 
