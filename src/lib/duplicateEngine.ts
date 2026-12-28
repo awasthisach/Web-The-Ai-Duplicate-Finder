@@ -31,7 +31,11 @@ export function findDuplicates(files: DriveFile[]): DuplicateGroup[] {
     } else if (file.contentHash?.startsWith('md5:') && file.contentHash.length > 4) {
       key = `md5:${file.contentHash.slice(4).toLowerCase()}`;
       confirmed = true;
-    } else if (file.contentHash?.startsWith('sha256:') && file.contentHash.length > 7) {
+    } else if (
+      file.contentHash?.startsWith('sha256:') &&
+      file.contentHash.length > 7 &&
+      (!file.isGoogleDriveItem || file.contentHashModifiedTime === file.modifiedTime)
+    ) {
       key = `sha256:${file.contentHash.slice(7).toLowerCase()}`;
       confirmed = true;
     } else if (isGoogleWorkspaceNative(file.mimeType || '')) {
