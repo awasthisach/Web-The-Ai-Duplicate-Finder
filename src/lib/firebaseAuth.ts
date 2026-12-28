@@ -343,7 +343,7 @@ export const signInWithGsi = async (): Promise<{
         'auth/account-mismatch'
       );
     }
-    persistToken(gsiResult.accessToken, 3600, undefined, gsiResult.user.email || undefined);
+    // requestGsiToken already cached this token with Google's actual expires_in value.
     return gsiResult;
   } catch (gsiErr: any) {
     const isCancelled =

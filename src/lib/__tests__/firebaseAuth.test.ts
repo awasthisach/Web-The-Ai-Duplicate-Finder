@@ -17,6 +17,7 @@ describe('firebaseAuth popup handling', () => {
     setCachedAccessToken(null);
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+    vi.useRealTimers();
   });
 
   it('accepts a cached Drive token only for the Firebase user it was issued to', () => {
@@ -191,6 +192,37 @@ describe('firebaseAuth popup handling', () => {
     await expect(getAccessToken()).resolves.toBe('token-for-active-account');
   });
 
+
+
+  it('preserves the GIS token expiry returned by Google', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-28T00:00:00.000Z'));
+    vi.spyOn(auth, 'currentUser', 'get').mockReturnValue({
+      uid: 'firebase-user-active',
+      email: 'active@example.com',
+    } as any);
+
+    let capturedConfig: any;
+    const requestAccessToken = vi.fn(() => {
+      void capturedConfig.callback({ access_token: 'short-lived-token', expires_in: 120 });
+    });
+    vi.stubGlobal('window', {
+      google: { accounts: { oauth2: { initTokenClient: vi.fn(config => {
+        capturedConfig = config;
+        return { requestAccessToken };
+      }) } } },
+    });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(
+      JSON.stringify({ email: 'active@example.com', email_verified: true }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    )));
+
+    await expect(signInWithGsi()).resolves.toMatchObject({
+      accessToken: 'short-lived-token',
+    });
+    vi.advanceTimersByTime(61_000);
+    await expect(getAccessToken()).resolves.toBeNull();
+  });
 
   it('rejects a GIS token when Google does not confirm a verified email', async () => {
     let capturedConfig: any;
