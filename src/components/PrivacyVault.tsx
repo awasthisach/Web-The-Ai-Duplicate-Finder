@@ -8,7 +8,7 @@ import { migrateVaultNoteToV2 } from '../lib/vaultMigration';
 
 interface PrivacyVaultProps {
   vaultFiles: VaultFile[];
-  onAddVaultFile: (file: VaultFile) => void;
+  onAddVaultFile: (file: VaultFile) => Promise<void>;
   onDeleteVaultFile: (id: string) => void;
   onUpdateVaultFile: (file: VaultFile) => Promise<void>;
 }
@@ -72,7 +72,8 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
         tags: [],
       };
 
-      onAddVaultFile(newVaultItem);
+      // Keep the form contents until IndexedDB confirms the encrypted record is durable.
+      await onAddVaultFile(newVaultItem);
       setNoteTitle('');
       setNoteContent('');
       setPassphrase('');
@@ -200,6 +201,7 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
           </div>
           <button
             type="button"
+            disabled={isEncrypting}
             onClick={() => {
               setIsAdding(!isAdding);
               setFormError(null);
@@ -249,6 +251,7 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
           <div className="flex justify-end gap-2">
             <button
               type="button"
+              disabled={isEncrypting}
               onClick={() => {
                 setIsAdding(false);
                 setFormError(null);
@@ -262,7 +265,7 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
               disabled={isEncrypting}
               className="px-4 py-1.5 rounded-xl bg-purple-600 text-white text-xs font-semibold hover:bg-purple-700 disabled:opacity-60"
             >
-              {isEncrypting ? 'Encrypting…' : 'Encrypt & Save'}
+              {isEncrypting ? 'Encrypting & saving…' : 'Encrypt & Save'}
             </button>
           </div>
         </form>

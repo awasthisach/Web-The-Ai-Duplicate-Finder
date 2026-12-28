@@ -802,8 +802,11 @@ export function useDriveApp() {
     }
   };
 
-  const handleAddVaultFile = (newFile: VaultFile) => {
-    setVaultFiles(prev => [newFile, ...prev]);
+  const handleAddVaultFile = async (newFile: VaultFile): Promise<void> => {
+    const nextVaultFiles = [newFile, ...vaultFiles];
+    // Do not report success or update in-memory state until IndexedDB confirms the commit.
+    await saveAppState('vault', nextVaultFiles);
+    setVaultFiles(nextVaultFiles);
     showDriveToast(`Encrypted and saved "${newFile.name}" to Vault.`);
   };
 
