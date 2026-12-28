@@ -14,6 +14,13 @@ let dbPromise: Promise<IDBDatabase> | null = null;
 function openAppDB(): Promise<IDBDatabase> {
   if (dbPromise) return dbPromise;
   dbPromise = new Promise((resolve, reject) => {
+    let settled = false;
+    const fail = (error: Error) => {
+      if (settled) return;
+      settled = true;
+      dbPromise = null;
+      reject(error);
+    };
     if (typeof indexedDB === 'undefined') {
       dbPromise = null;
       reject(new Error('IndexedDB not supported'));
@@ -28,6 +35,11 @@ function openAppDB(): Promise<IDBDatabase> {
     };
     req.onsuccess = () => {
       const db = req.result;
+      if (settled) {
+        db.close();
+        return;
+      }
+      settled = true;
       db.onclose = () => {
         dbPromise = null;
       };
@@ -37,14 +49,8 @@ function openAppDB(): Promise<IDBDatabase> {
       };
       resolve(db);
     };
-    req.onerror = () => {
-      dbPromise = null;
-      reject(req.error || new Error('Could not open app database'));
-    };
-    req.onblocked = () => {
-      dbPromise = null;
-      reject(new Error('App database upgrade is blocked by another tab. Close older app tabs and reload.'));
-    };
+    req.onerror = () => fail(req.error || new Error('Could not open app database'));
+    req.onblocked = () => fail(new Error('App database upgrade is blocked by another tab. Close older app tabs and reload.'));
   });
   return dbPromise;
 }

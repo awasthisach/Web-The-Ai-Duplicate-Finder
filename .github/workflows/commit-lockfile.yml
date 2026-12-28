@@ -34,6 +34,15 @@ jobs:
       - name: Generate package-lock.json
         run: npm install --package-lock-only --no-audit --no-fund
 
+      - name: Install from generated lockfile
+        run: npm ci --no-audit --no-fund
+
+      - name: Validate generated lockfile
+        run: |
+          npm run lint
+          npm test
+          npm run build
+
       - name: Create lockfile update pull request
         uses: peter-evans/create-pull-request@v7
         with:

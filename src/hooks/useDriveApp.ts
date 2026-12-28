@@ -421,7 +421,7 @@ export function useDriveApp() {
   // Sign out
   const handleGoogleSignOut = async () => {
     try {
-      const driveFileIds = files.filter(f => f.isGoogleDriveItem).map(f => f.id);
+      const driveFileIds = files.filter(f => f.isGoogleDriveItem || DEMO_FILE_IDS.has(f.id)).map(f => f.id);
       const signOutClean = await googleSignOut();
       let cacheCleared = true;
       if (driveFileIds.length > 0) {
@@ -444,8 +444,8 @@ export function useDriveApp() {
       setDriveTruncated(false);
       setUserProfile({ displayName: '', email: '', photoURL: '' });
       setSyncStats({ status: 'Ready', lastSyncedAt: null });
-      setFiles(prev => prev.filter(f => !f.isGoogleDriveItem));
-      setFolders(prev => prev.filter(f => !f.isGoogleDriveFolder));
+      setFiles(prev => prev.filter(f => !f.isGoogleDriveItem && !DEMO_FILE_IDS.has(f.id)));
+      setFolders(prev => prev.filter(f => !f.isGoogleDriveFolder && !DEMO_FOLDER_IDS.has(f.id)));
       showDriveToast(cacheCleared && signOutClean
         ? 'Signed out of Google Drive and cleared cached Drive blobs.'
         : 'Signed out locally, but token revocation or cache cleanup was not confirmed. Reconnect later; some cached Drive blobs may remain in this browser IndexedDB.');

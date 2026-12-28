@@ -7,6 +7,13 @@ let dbPromise: Promise<IDBDatabase> | null = null;
 function openOfflineDB(): Promise<IDBDatabase> {
   if (dbPromise) return dbPromise;
   dbPromise = new Promise((resolve, reject) => {
+    let settled = false;
+    const fail = (error: Error) => {
+      if (settled) return;
+      settled = true;
+      dbPromise = null;
+      reject(error);
+    };
     if (typeof indexedDB === 'undefined') {
       dbPromise = null;
       return reject(new Error('IndexedDB not supported'));
@@ -20,6 +27,11 @@ function openOfflineDB(): Promise<IDBDatabase> {
     };
     request.onsuccess = () => {
       const db = request.result;
+      if (settled) {
+        db.close();
+        return;
+      }
+      settled = true;
       db.onclose = () => {
         dbPromise = null;
       };
@@ -29,14 +41,8 @@ function openOfflineDB(): Promise<IDBDatabase> {
       };
       resolve(db);
     };
-    request.onerror = () => {
-      dbPromise = null;
-      reject(request.error || new Error('Could not open offline cache'));
-    };
-    request.onblocked = () => {
-      dbPromise = null;
-      reject(new Error('Offline cache upgrade is blocked by another tab'));
-    };
+    request.onerror = () => fail(request.error || new Error('Could not open offline cache'));
+    request.onblocked = () => fail(new Error('Offline cache upgrade is blocked by another tab. Close older app tabs and reload.'));
   });
   return dbPromise;
 }
