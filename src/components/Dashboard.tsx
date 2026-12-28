@@ -331,14 +331,20 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
         {visibleFiles.map(file => (
-          <div key={file.id} className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-3 hover:border-blue-400 transition cursor-pointer"
-            onClick={() => onSelectPreviewFile(file)}>
+          <article key={file.id} className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-3 hover:border-blue-400 transition">
             <div className="flex items-start gap-2">
-              <button type="button" onClick={e => { e.stopPropagation(); toggleSelect(file.id); }} className="mt-0.5" aria-label={`Select ${file.name}`}>
+              <button type="button" onClick={() => toggleSelect(file.id)} className="mt-0.5" aria-label={`Select ${file.name}`}>
                 {selectedFileIds.has(file.id) ? <CheckSquare className="w-4 h-4 text-blue-600" /> : <Square className="w-4 h-4 text-zinc-400" />}
               </button>
               <div className="min-w-0 flex-1">
-                <div className="text-sm font-semibold truncate">{file.name}</div>
+                <button
+                  type="button"
+                  className="text-sm font-semibold truncate text-left hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500"
+                  aria-label={`Preview ${file.name}`}
+                  onClick={() => onSelectPreviewFile(file)}
+                >
+                  {file.name}
+                </button>
                 <div className="text-[11px] text-zinc-500 mt-0.5">
                   {formatBytes(file.size)} • {file.category} • {formatDate(file.modifiedTime)}
                 </div>
