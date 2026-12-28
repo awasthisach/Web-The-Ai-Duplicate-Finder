@@ -103,3 +103,80 @@ test('keeps name-and-size duplicate candidates blocked from selection and moving
   }
   await expect(page.getByRole('button', { name: 'Move selected (0)' })).toBeDisabled();
 });
+
+
+test('shows only files whose offline bytes exist in IndexedDB', async ({ page }) => {
+  await page.goto('/');
+
+  const offlineFiles: DriveFile[] = [
+    {
+      id: 'cached-file',
+      name: 'actually-cached.txt',
+      mimeType: 'text/plain',
+      size: 14,
+      modifiedTime: '2026-12-01T00:00:00.000Z',
+      createdTime: '2026-11-01T00:00:00.000Z',
+      category: 'document',
+      isOffline: true,
+      isEncrypted: false,
+      contentHash: '',
+      tags: [],
+      semanticSummary: '',
+      starred: false,
+      isGoogleDriveItem: false,
+    },
+    {
+      id: 'missing-cache-file',
+      name: 'missing-bytes.txt',
+      mimeType: 'text/plain',
+      size: 12,
+      modifiedTime: '2026-12-01T00:00:00.000Z',
+      createdTime: '2026-11-01T00:00:00.000Z',
+      category: 'document',
+      isOffline: true,
+      isEncrypted: false,
+      contentHash: '',
+      tags: [],
+      semanticSummary: '',
+      starred: false,
+      isGoogleDriveItem: false,
+    },
+  ];
+
+  await page.evaluate(async (files: DriveFile[]) => {
+    const openDb = (name: string, storeName: string) => new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open(name, 1);
+      request.onupgradeneeded = () => {
+        if (!request.result.objectStoreNames.contains(storeName)) {
+          request.result.createObjectStore(storeName);
+        }
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+
+    const appDb = await openDb('DriveSemanticAppDB', 'appState');
+    await new Promise<void>((resolve, reject) => {
+      const tx = appDb.transaction('appState', 'readwrite');
+      tx.objectStore('appState').put(files, 'files');
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+    });
+
+    const offlineDb = await openDb('DriveSemanticOfflineDB', 'offlineBlobs');
+    await new Promise<void>((resolve, reject) => {
+      const tx = offlineDb.transaction('offlineBlobs', 'readwrite');
+      tx.objectStore('offlineBlobs').put(new Blob(['offline bytes']), 'cached-file');
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+    });
+  }, offlineFiles);
+
+  await page.reload();
+  await page.getByRole('button', { name: 'Offline Files', exact: true }).click();
+
+  await expect(page.getByText('actually-cached.txt', { exact: true })).toBeVisible();
+  await expect(page.getByText('missing-bytes.txt', { exact: true })).toHaveCount(0);
+});
