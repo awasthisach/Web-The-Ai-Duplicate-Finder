@@ -7,7 +7,7 @@ on:
     branches: ["main"]
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   generate-lockfile:
@@ -15,6 +15,8 @@ jobs:
     steps:
       - name: Checkout PR head
         uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
@@ -34,3 +36,17 @@ jobs:
             package-lock.json
           if-no-files-found: error
           retention-days: 3
+      - name: Commit generated manifests to the existing PR branch
+        env:
+          EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add package.json package-lock.json
+          if git diff --cached --quiet; then
+            echo "Playwright dependency is already pinned; no manifest changes."
+            exit 0
+          fi
+          git commit -m "build: add pinned Playwright test dependency"
+          git push --force-with-lease="refs/heads/${HEAD_REF}:${EXPECTED_HEAD_SHA}" origin "HEAD:refs/heads/${HEAD_REF}"
