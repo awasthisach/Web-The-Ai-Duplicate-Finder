@@ -206,7 +206,8 @@ test('keeps file preview and move dialog keyboard accessible', async ({ page }) 
   const preview = page.getByRole('button', { name: 'Preview Q3 Financial Performance Report 2026.xlsx' });
   await expect(preview).toBeVisible();
 
-  await page.getByRole('button', { name: 'Move to folder' }).first().click();
+  await page.getByRole('button', { name: 'Select Q3 Financial Performance Report 2026.xlsx' }).click();
+  await page.getByRole('button', { name: /Move to folder/ }).click();
   const dialog = page.getByRole('dialog', { name: /Move 1 file/ });
   await expect(dialog).toBeVisible();
   await expect(page.getByRole('button', { name: 'Close' })).toBeFocused();

@@ -103,11 +103,9 @@ export const SemanticSearch: React.FC<SemanticSearchProps> = ({
               key={file.id}
               className="p-3.5 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:border-blue-400 dark:hover:border-blue-500 transition shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3"
             >
-              <button
-                type="button"
-                className="flex items-start gap-3 flex-1 min-w-0 text-left"
+              <div
+                className="flex items-start gap-3 flex-1 min-w-0 cursor-pointer"
                 onClick={() => onSelectFile(file)}
-                aria-label={`Preview ${file.name}`}
               >
                 <div className="p-2.5 rounded-xl bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5 sm:mt-0">
                   <FileText className="w-5 h-5" />
@@ -153,7 +151,7 @@ export const SemanticSearch: React.FC<SemanticSearchProps> = ({
                     )}
                   </div>
                 </div>
-              </button>
+              </div>
 
               {/* Actions */}
               <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-center">

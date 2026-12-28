@@ -331,12 +331,13 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
         {visibleFiles.map(file => (
-          <div key={file.id} className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-3 hover:border-blue-400 transition">
+          <div key={file.id} className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-3 hover:border-blue-400 transition cursor-pointer"
+            onClick={() => onSelectPreviewFile(file)}>
             <div className="flex items-start gap-2">
               <button type="button" onClick={e => { e.stopPropagation(); toggleSelect(file.id); }} className="mt-0.5" aria-label={`Select ${file.name}`}>
                 {selectedFileIds.has(file.id) ? <CheckSquare className="w-4 h-4 text-blue-600" /> : <Square className="w-4 h-4 text-zinc-400" />}
               </button>
-              <button type="button" className="min-w-0 flex-1 text-left" onClick={() => onSelectPreviewFile(file)} aria-label={`Preview ${file.name}`}>
+              <div className="min-w-0 flex-1">
                 <div className="text-sm font-semibold truncate">{file.name}</div>
                 <div className="text-[11px] text-zinc-500 mt-0.5">
                   {formatBytes(file.size)} • {file.category} • {formatDate(file.modifiedTime)}
@@ -345,7 +346,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                   {file.isGoogleDriveItem && <span className="text-[10px] text-blue-600 font-semibold">Drive</span>}
                   {file.isOffline && <span className="text-[10px] text-emerald-600 font-semibold">Offline</span>}
                 </div>
-              </button>
+              </div>
               <div className="flex flex-col items-end gap-1.5 shrink-0">
                 <div className="flex items-center gap-1.5">
                   <button
