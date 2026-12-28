@@ -272,6 +272,7 @@ export default function App() {
             onSelectTab={tab => setActiveTab(tab)}
             onSelectPreviewFile={setPreviewFile}
             isGoogleConnected={isGoogleConnected}
+            isDemoDrive={isDemoDrive}
             isGoogleLoading={isGoogleLoading}
             googleUserEmail={userProfile.email}
             onConnectGoogleDrive={handleGoogleSignIn}

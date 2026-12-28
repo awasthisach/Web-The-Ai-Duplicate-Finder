@@ -22,6 +22,7 @@ interface DashboardProps {
   onSelectTab: (tab: AppTab) => void;
   onSelectPreviewFile: (file: DriveFile) => void;
   isGoogleConnected?: boolean;
+  isDemoDrive?: boolean;
   isGoogleLoading?: boolean;
   googleUserEmail?: string;
   onConnectGoogleDrive?: () => void;
@@ -43,7 +44,7 @@ interface DashboardProps {
 export const Dashboard: React.FC<DashboardProps> = ({
   files, folders, onUploadFile, onUploadToDrive,
   onMoveFilesToFolder, onCreateFolder, onToggleStar, onToggleOffline,
-  onSelectPreviewFile, isGoogleConnected = false, isGoogleLoading = false,
+  onSelectPreviewFile, isGoogleConnected = false, isDemoDrive = false, isGoogleLoading = false,
   googleUserEmail = '', onConnectGoogleDrive, onConnectDemoDrive, onSyncGoogleDrive,
   driveFileTypeFilter = 'all', onDriveFileTypeChange, driveTruncated = false,
   syncCap = 5000,
@@ -223,6 +224,11 @@ export const Dashboard: React.FC<DashboardProps> = ({
               </button>
             )}
           </div>
+        </div>
+      ) : isDemoDrive ? (
+        <div role="status" className="rounded-2xl p-4 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 flex flex-col gap-1">
+          <span className="text-sm font-bold text-amber-900 dark:text-amber-200">Demo Workspace · Local only</span>
+          <p className="text-[11px] text-amber-800 dark:text-amber-300">Sample files are shown for demonstration. Uploads and folders stay in this browser; no Google Drive account is connected.</p>
         </div>
       ) : (
         <div className="rounded-2xl p-4 bg-gradient-to-r from-blue-50/70 to-zinc-50 dark:from-blue-950/20 dark:to-zinc-900 border border-blue-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
