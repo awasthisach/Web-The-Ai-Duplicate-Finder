@@ -30,6 +30,24 @@ describe('duplicate hash verification source', () => {
 });
 
 describe('duplicate move eligibility', () => {
+  it('does not trust a Drive SHA-256 hash without matching modification-time provenance', () => {
+    const stale = findDuplicates([
+      makeFile('drive-stale-a', { isGoogleDriveItem: true, contentHash: 'sha256:abc123', modifiedTime: '2026-12-01T00:00:00.000Z' }),
+      makeFile('drive-stale-b', { isGoogleDriveItem: true, contentHash: 'sha256:abc123', modifiedTime: '2026-12-01T00:00:00.000Z' }),
+    ]);
+    expect(stale).toHaveLength(1);
+    expect(stale[0].confirmed).toBe(false);
+    expect(getMovableDuplicateFileIds(stale).size).toBe(0);
+
+    const current = findDuplicates([
+      makeFile('drive-current-a', { isGoogleDriveItem: true, contentHash: 'sha256:abc123', contentHashModifiedTime: '2026-12-01T00:00:00.000Z', modifiedTime: '2026-12-01T00:00:00.000Z' }),
+      makeFile('drive-current-b', { isGoogleDriveItem: true, contentHash: 'sha256:abc123', contentHashModifiedTime: '2026-12-01T00:00:00.000Z', modifiedTime: '2026-12-01T00:00:00.000Z' }),
+    ]);
+    expect(current).toHaveLength(1);
+    expect(current[0].confirmed).toBe(true);
+    expect(getMovableDuplicateFileIds(current)).toEqual(new Set(['drive-current-a', 'drive-current-b']));
+  });
+
   it('does not allow name-and-size candidates to be moved', () => {
     const groups = findDuplicates([
       makeFile('candidate-a'),
