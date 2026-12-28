@@ -6,6 +6,7 @@ export interface VaultNoteMetadata {
   tags: string[];
   description?: string;
   size: number;
+  createdTime?: string;
 }
 
 export type DecodedVaultNote =
@@ -61,7 +62,8 @@ export function decodeVaultNotePayload(plaintext: string): DecodedVaultNote {
     typeof metadata.size !== 'number' ||
     !Number.isFinite(metadata.size) ||
     metadata.size < 0 ||
-    (metadata.description !== undefined && typeof metadata.description !== 'string')
+    (metadata.description !== undefined && typeof metadata.description !== 'string') ||
+    (metadata.createdTime !== undefined && typeof metadata.createdTime !== 'string')
   ) {
     throw new Error('Invalid encrypted vault note payload.');
   }
@@ -75,6 +77,7 @@ export function decodeVaultNotePayload(plaintext: string): DecodedVaultNote {
       tags: metadata.tags as string[],
       ...(metadata.description === undefined ? {} : { description: metadata.description }),
       size: metadata.size,
+      ...(metadata.createdTime === undefined ? {} : { createdTime: metadata.createdTime }),
     },
   };
 }
