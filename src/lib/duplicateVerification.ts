@@ -7,3 +7,17 @@ import { DriveFile } from '../types';
 export function requiresLiveDriveHashVerification(file: DriveFile): boolean {
   return file.isGoogleDriveItem === true;
 }
+
+/**
+ * Preserve the file revision observed when its bytes were actually hashed.
+ * Callers must not attach a downloaded hash to a later React state revision.
+ */
+export function createHashVerificationUpdate(
+  file: DriveFile,
+  hash: string
+): Pick<DriveFile, 'contentHash' | 'contentHashModifiedTime'> {
+  return {
+    contentHash: hash,
+    contentHashModifiedTime: file.isGoogleDriveItem ? file.modifiedTime : undefined,
+  };
+}
