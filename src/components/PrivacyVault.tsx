@@ -313,6 +313,7 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
                     {isUnlocked ? (
                       <button
                         type="button"
+                        disabled={migrationBusy && migrationTargetId === vf.id}
                         onClick={() => handleHide(vf.id)}
                         className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-zinc-200 dark:border-zinc-700 text-[11px] font-semibold hover:bg-zinc-100 dark:hover:bg-zinc-800"
                         title="Hide note"
@@ -335,6 +336,7 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
                     )}
                     <button
                       type="button"
+                      disabled={migrationBusy}
                       onClick={() => handleDelete(vf.id)}
                       className="p-1.5 rounded-lg text-zinc-400 hover:text-rose-600"
                       title="Delete note"
