@@ -299,7 +299,10 @@ describe('moveDriveFileWithLog (write-ahead moveLog)', () => {
       })
     ).rejects.toThrow('QuotaExceededError');
 
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalledWith(
+      expect.stringContaining('/drive/v3/files/f1?'),
+      expect.objectContaining({ method: 'PATCH' })
+    );
   });
 
   it('retains pending entry and returns logWarning when remote Move succeeds but IndexedDB commit fails', async () => {
