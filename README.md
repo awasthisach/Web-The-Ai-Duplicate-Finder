@@ -3,7 +3,7 @@
 [![CI](https://github.com/awasthisach/Web-The-Ai-Duplicate-Finder/actions/workflows/ci.yml/badge.svg)](https://github.com/awasthisach/Web-The-Ai-Duplicate-Finder/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-A local-first, privacy-focused client-side web app for **Google Drive** featuring Unicode/Devanagari-aware keyword & metadata search, **real Google Drive Move & folder management (no Delete)**, **MD5-verified duplicate organization**, real **IndexedDB offline file pinning**, and a **PBKDF2 + AES-GCM 256-bit Privacy Vault**.
+A local-first, privacy-focused client-side web app for **Google Drive** featuring Unicode/Devanagari-aware keyword & metadata search, **real Google Drive Move & folder management (no Delete)**, **MD5/SHA-256-verified duplicate organization with keep-one rules, Best photo mode, WAL Undo, and opt-in in-browser ONNX similarity**, real **IndexedDB offline file pinning**, and a **PBKDF2 + AES-GCM 256-bit Privacy Vault**.
 
 **Live App:** [https://awasthisach.github.io/Web-The-Ai-Duplicate-Finder/](https://awasthisach.github.io/Web-The-Ai-Duplicate-Finder/)  
 **Repository:** [https://github.com/awasthisach/Web-The-Ai-Duplicate-Finder](https://github.com/awasthisach/Web-The-Ai-Duplicate-Finder)
@@ -20,9 +20,12 @@ A local-first, privacy-focused client-side web app for **Google Drive** featurin
 - **Pagination**: Syncs up to 5,000 files per run with clear truncation warning when capped.
 - **Resilient API Calls**: `fetchWithBackoff` retries only safe `GET`/`HEAD`/`OPTIONS` requests on `429`, recognized Google rate-limit `403` reasons, and transient network failures. It supports both seconds and HTTP-date `Retry-After` values; mutating `POST`/`PATCH` requests are never automatically replayed.
 
-### 2. Duplicate Organizer (MD5 / SHA-256 + Safe Move-Only)
-- **Native Drive MD5 & On-Demand SHA-256**: Requests `md5Checksum` from Drive metadata (no download needed for binary files), plus **Verify SHA-256** on candidate groups.
-- **Checksum-Gated Move**: Only checksum-confirmed duplicate groups can be selected and moved. Name/size candidates remain blocked until matching SHA-256 hashes are verified; Drive shortcuts cannot be content-hashed.
+### 2. Duplicate Organizer (MD5 / SHA-256, Keep-One Rules, WAL Undo & Opt-In ONNX)
+- **Native Drive MD5 & Revision-Bound SHA-256**: Requests `md5Checksum` from Drive metadata (no download needed for binary files), plus **Verify SHA-256** on candidate groups. Live Drive files always download fresh bytes (never trusting potentially stale offline cache blobs), and SHA-256 hashes are bound to the exact `modifiedTime` snapshot.
+- **Checksum-Gated Move**: Only checksum-confirmed duplicate groups can be selected and moved. Name/size candidates remain locked until matching SHA-256 hashes are verified. Exported Google Workspace hashes use the `export-sha256:` prefix and remain unconfirmed candidates; Drive shortcuts cannot be content-hashed.
+- **Keep-One Rules & Best Photo Mode**: Deterministic 8-rule engine (`inKeepFolder`, `starred`, `ownedByMe`, `newestModified`, `noCopyMarkerInName`, `higherResolution`, `largerSize`, `driveIdTieBreak`) persisted in IndexedDB (`appState`), with reorderable priority controls, a Keep folder picker, collapsible Preview table, native `<dialog>` confirmation modal, and a guardrail blocking moves that would leave a group empty. Photo groups default to **Best photo mode** (`width × height` → size).
+- **WAL Move & Drift-Safe Undo**: Persists a write-ahead `pending` entry in IndexedDB `moveLog` (DB v2) before each Drive `PATCH` (fail-closed if local log write fails). Definite `4xx` rejections (excluding `408`) clean up `pending`, while ambiguous network/timeout/`5xx` errors keep `pending` for reconciliation. **Undo last move** runs under Web Locks (`navigator.locks`) + in-process mutex, checks live `GET parents` before reversing, blocks external drift without overwriting, reconciles already-restored entries, separates `cleanup_pending` warnings, and offers an explicit **Dismiss & unlock Undo** action so a stuck entry never deadlocks older batches.
+- **Honest Similarity % & Opt-In In-Browser ONNX**: Confirmed duplicates show `100% exact`; candidates show local metadata similarity (clamped `0–99%`) or opt-in neural cosine similarity (`0–99%`) computed entirely in a dedicated Web Worker with zero backend and zero new npm dependencies. Only metadata (name, category, tags, summary) is embedded — never file bytes. Runtime JS (`@huggingface/transformers@4.4.0/dist/transformers.min.js`), ORT WASM/MJS (`onnxruntime-web@1.31.1`, passed via verified `wasmBinary`), and pinned 40-char Hugging Face commit revisions (`Xenova/paraphrase-multilingual-MiniLM-L12-v2` ~113 MB Hindi/English or `Xenova/all-MiniLM-L6-v2` ~22 MB English) are SHA-256 verified before caching/execution, with stream byte-caps, `credentials: 'omit'`, `referrerPolicy: 'no-referrer'`, and one-click **Clear model cache**. Neural % never unlocks unconfirmed candidate moves.
 - **Shortcuts & Workspace Files**: Detects `shortcutDetails` and labels shortcuts/Google Docs clearly instead of showing misleading `0 B`.
 
 ### 3. Cross-Lingual Keyword Search (Hindi · Hinglish · English)
@@ -64,6 +67,9 @@ npm test
 # Production build & bundle size check
 npm run build
 npm run check:bundle
+
+# Browser E2E smoke tests (requires Playwright Chromium)
+npm run test:e2e
 ```
 
 ---
@@ -72,7 +78,7 @@ npm run check:bundle
 - No API secrets or service account keys live in the client bundle.
 - OAuth tokens remain in memory only; sign-out attempts revocation via POST body and reports when it cannot be confirmed.
 - Text previews inside `FilePreviewModal` run inside a sandboxed `<iframe sandbox="">`.
-- See [SECURITY.md](SECURITY.md) for vulnerability reporting.
+- Opt-in ONNX similarity enforces SHA-256 + exact byte-length verification on runtime JS, ORT WASM/MJS, and pinned Hugging Face model files; see [SECURITY.md](SECURITY.md) for the `script-src blob: https://cdn.jsdelivr.net` CSP trade-off and vulnerability reporting.
 
 ## License
 Licensed under the [MIT License](LICENSE).
