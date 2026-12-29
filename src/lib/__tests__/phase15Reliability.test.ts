@@ -153,15 +153,18 @@ describe('Phase 15 reliability guards', () => {
 
   it('passes AbortSignal into Drive byte downloads', async () => {
     const controller = new AbortController();
-    const fetchMock = vi.fn().mockResolvedValue(
-      new Response(new Uint8Array([1, 2, 3]), {
-        status: 200,
-        headers: { 'Content-Type': 'application/octet-stream' },
-      })
-    );
+    const fetchMock = vi.fn()
+      .mockImplementation(() =>
+        Promise.resolve(
+          new Response(new Uint8Array([1, 2, 3]), {
+            status: 200,
+            headers: { 'Content-Type': 'application/octet-stream' },
+          })
+        )
+      );
     vi.stubGlobal('fetch', fetchMock);
 
-    await downloadDriveFileBytes('token', 'file-3', 'application/octet-stream', controller.signal, 2);
+    await downloadDriveFileBytes('token', 'file-3', 'application/octet-stream', controller.signal, 4);
     expect(fetchMock.mock.calls[0][1]?.signal).toBe(controller.signal);
     await expect(
       downloadDriveFileBytes('token', 'file-3', 'application/octet-stream', undefined, 2)
