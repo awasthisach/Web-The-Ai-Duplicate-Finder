@@ -997,11 +997,14 @@ export async function uploadFileToDrive(
  * Download raw bytes for offline pinning.
  * Exports Google Workspace native docs/sheets/slides to readable formats.
  */
+export const DEFAULT_MAX_DOWNLOAD_BYTES = 100 * 1024 * 1024;
+
 export async function downloadDriveFileBytes(
   accessToken: string,
   fileId: string,
   mimeType: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  maxBytes: number = DEFAULT_MAX_DOWNLOAD_BYTES
 ): Promise<{ bytes: ArrayBuffer; contentType: string }> {
   const safeId = encodeURIComponent(fileId);
   let url: string;
@@ -1034,7 +1037,42 @@ export async function downloadDriveFileBytes(
   }
 
   const contentType = res.headers.get('Content-Type') || fallbackMime;
-  return { bytes: await res.arrayBuffer(), contentType };
+  const contentLength = Number(res.headers.get('Content-Length') || 0);
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    throw new Error(`Download exceeds the offline cache limit of ${Math.round(maxBytes / (1024 * 1024))} MiB.`);
+  }
+  if (!res.body?.getReader) {
+    const bytes = await res.arrayBuffer();
+    if (bytes.byteLength > maxBytes) {
+      throw new Error(`Download exceeds the offline cache limit of ${Math.round(maxBytes / (1024 * 1024))} MiB.`);
+    }
+    return { bytes, contentType };
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel();
+        throw new Error(`Download exceeds the offline cache limit of ${Math.round(maxBytes / (1024 * 1024))} MiB.`);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { bytes: bytes.buffer, contentType };
 }
 
 /**
