@@ -157,14 +157,16 @@ export function useDriveApp() {
     let cancelled = false;
     (async () => {
       try {
-        const [dbFiles, dbFolders, dbVault] = await Promise.all([
-          loadAppState<DriveFile[]>('files'),
+        const [dbFilesState, dbFolders, dbVaultState] = await Promise.all([
+          loadAppStateWithRevision<DriveFile[]>('files'),
           loadAppState<FolderItem[]>('folders'),
-          loadAppState<VaultFile[]>('vault'),
+          loadAppStateWithRevision<VaultFile[]>('vault'),
         ]);
         if (cancelled) return;
+        filesRevisionRef.current = dbFilesState.revision;
+        vaultRevisionRef.current = dbVaultState.revision;
 
-        let filesToHydrate = dbFiles;
+        let filesToHydrate = dbFilesState.value;
         if (!filesToHydrate) {
           let legacy: string | null = null;
           try { legacy = localStorage.getItem(LEGACY_LS_FILES); } catch {}
@@ -196,9 +198,9 @@ export function useDriveApp() {
           }
         }
 
-        if (dbVault) {
-          vaultFilesRef.current = dbVault;
-          setVaultFiles(dbVault);
+        if (dbVaultState.value) {
+          vaultFilesRef.current = dbVaultState.value;
+          setVaultFiles(dbVaultState.value);
         } else {
           let legacy: string | null = null;
           try { legacy = localStorage.getItem(LEGACY_LS_VAULT); } catch {}

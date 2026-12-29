@@ -29,6 +29,7 @@ export interface FetchDriveOptions {
   maxFiles?: number;
   pageSize?: number;
   onProgress?: (loadedCount: number) => void;
+  signal?: AbortSignal;
 }
 
 export function mapMimeTypeToCategory(mimeType: string, filename: string = ''): FileCategory {
@@ -184,6 +185,7 @@ export async function fetchGoogleDriveData(
     maxFiles = 5000,
     pageSize = 100,
     onProgress,
+    signal,
   } = options;
 
   const files: DriveFile[] = [];
@@ -214,6 +216,7 @@ export async function fetchGoogleDriveData(
           Authorization: 'Bearer ' + accessToken,
           Accept: 'application/json',
         },
+        signal,
       },
       { maxRetries: 3, label: 'fetchGoogleDriveData' }
     );
@@ -305,11 +308,11 @@ export async function fetchGoogleDriveData(
  */
 export async function fetchGoogleDriveFolders(
   accessToken: string,
-  options: { corpus?: DriveCorpus; driveId?: string; maxFolders?: number } = {}
+  options: { corpus?: DriveCorpus; driveId?: string; maxFolders?: number; signal?: AbortSignal } = {}
 ): Promise<FolderItem[]> {
   if (!accessToken) return [];
 
-  const { corpus = 'user', driveId, maxFolders = 500 } = options;
+  const { corpus = 'user', driveId, maxFolders = 500, signal } = options;
   const folders: FolderItem[] = [];
   let pageToken: string | undefined = undefined;
 
@@ -331,6 +334,7 @@ export async function fetchGoogleDriveFolders(
           Authorization: 'Bearer ' + accessToken,
           Accept: 'application/json',
         },
+        signal,
       },
       { maxRetries: 2, label: 'fetchGoogleDriveFolders' }
     );
