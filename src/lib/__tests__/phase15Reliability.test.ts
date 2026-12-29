@@ -9,6 +9,7 @@ import {
   getDriveFileMetadata,
   moveDriveFileWithLog,
   downloadDriveFileBytes,
+  runWithUndoLock,
 } from '../googleDriveService';
 import * as appDb from '../appDb';
 
@@ -106,6 +107,50 @@ describe('Phase 15 reliability guards', () => {
     expect(entries[0].status).toBe('pending');
   });
 
+  it('fails closed in a browser when Web Locks are unavailable', async () => {
+    vi.stubGlobal('window', {});
+    vi.stubGlobal('navigator', {});
+    await expect(
+      runWithUndoLock(
+        async () => 'unsafe',
+        () => {
+          const err = new Error('Web Locks unavailable; operation blocked.') as Error & { busy?: boolean };
+          err.busy = true;
+          throw err;
+        }
+      )
+    ).rejects.toMatchObject({ busy: true });
+  });
+
+  it('uses the Drive ETag as an If-Match guard when the API provides one', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ id: 'file-etag', parents: ['source'], modifiedTime: '1' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json', ETag: '"etag-1"' },
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ id: 'file-etag', parents: ['dest'] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await moveDriveFileWithLog('token', {
+      batchId: 'etag-batch',
+      fileId: 'file-etag',
+      fileName: 'ETag.txt',
+      newParentId: 'dest',
+      oldParents: ['source'],
+      expectedModifiedTime: '1',
+    });
+
+    const patchInit = fetchMock.mock.calls[1][1] as RequestInit;
+    expect((patchInit.headers as Record<string, string>)['If-Match']).toBe('"etag-1"');
+  });
+
   it('passes AbortSignal into Drive byte downloads', async () => {
     const controller = new AbortController();
     const fetchMock = vi.fn().mockResolvedValue(
@@ -116,7 +161,10 @@ describe('Phase 15 reliability guards', () => {
     );
     vi.stubGlobal('fetch', fetchMock);
 
-    await downloadDriveFileBytes('token', 'file-3', 'application/octet-stream', controller.signal);
+    await downloadDriveFileBytes('token', 'file-3', 'application/octet-stream', controller.signal, 2);
     expect(fetchMock.mock.calls[0][1]?.signal).toBe(controller.signal);
+    await expect(
+      downloadDriveFileBytes('token', 'file-3', 'application/octet-stream', undefined, 2)
+    ).rejects.toThrow('offline cache limit');
   });
 });
