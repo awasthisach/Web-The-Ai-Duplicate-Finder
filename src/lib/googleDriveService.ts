@@ -445,7 +445,8 @@ export async function moveDriveFileToFolderUnlocked(
   accessToken: string,
   fileId: string,
   newParentId: string,
-  oldParents: string[] = []
+  oldParents: string[] = [],
+  ifMatch?: string
 ): Promise<{ id: string; parents: string[] }> {
   const safeId = encodeURIComponent(fileId);
   const toRemove = oldParents.filter(pid => pid && pid !== newParentId);
@@ -465,6 +466,7 @@ export async function moveDriveFileToFolderUnlocked(
       headers: {
         Authorization: 'Bearer ' + accessToken,
         'Content-Type': 'application/json',
+        ...(ifMatch ? { 'If-Match': ifMatch } : {}),
       },
       body: JSON.stringify({}),
     },
@@ -529,7 +531,7 @@ async function moveDriveFileWithLogUnlocked(accessToken:string,opts:{batchId:str
   try{[pending]=await addMoveLogEntries([{batchId:opts.batchId,fileId:opts.fileId,fileName:opts.fileName,fromParents:authoritative.parents,toParentId:opts.newParentId,status:'pending',timestamp,isGoogleDriveItem:true}]);}
   catch(walErr:any){const e=new Error(`Move blocked before contacting Google Drive (local Undo log write failed): ${walErr?.message||'Storage error'}`) as Error&{walBlocked?:boolean};e.walBlocked=true;throw e;}
   let moved:{id:string;parents:string[]};
-  try{moved=await moveDriveFileToFolderUnlocked(accessToken,opts.fileId,opts.newParentId,authoritative.parents);}
+  try{moved=await moveDriveFileToFolderUnlocked(accessToken,opts.fileId,opts.newParentId,authoritative.parents,authoritative.etag);}
   catch(err){if(isDefiniteRejectedMoveError(err)&&typeof pending?.id==='number')await removeMoveLogEntries([pending.id]).catch(()=>{});else if(!isDefiniteRejectedMoveError(err)){const w=(err instanceof Error?err:new Error(String(err))) as Error&{pendingRetained?:boolean};w.pendingRetained=true;throw w;}throw err;}
   const committed:MoveLogEntry={...pending,actualParents:normalizeParents(moved.parents),status:'committed'}; let logWarning:string|undefined;
   try{await updateMoveLogEntry(committed)}catch(err:any){logWarning=err?.message||'File moved on Drive, but updating the local Undo log failed. The pending entry was kept for safe reconciliation.'}
@@ -602,12 +604,7 @@ export async function runWithUndoLock<T>(
       }
     );
   }
-  undoInFlight = true;
-  try {
-    return await fn();
-  } finally {
-    undoInFlight = false;
-  }
+  return onBusy();
 }
 
 /**
@@ -655,12 +652,13 @@ export async function getDriveFileParents(
   return normalizeParents(data?.parents);
 }
 
-export interface DriveFileMetadata { id:string; parents:string[]; modifiedTime?:string; }
+export interface DriveFileMetadata { id:string; parents:string[]; modifiedTime?:string; etag?:string; }
 export async function getDriveFileMetadata(accessToken:string,fileId:string):Promise<DriveFileMetadata>{
   const safeId=encodeURIComponent(fileId);
   const res=await fetchWithBackoff(`https://www.googleapis.com/drive/v3/files/${safeId}?supportsAllDrives=true&fields=id,parents,modifiedTime`,{method:'GET',headers:{Authorization:'Bearer '+accessToken,Accept:'application/json'}},{maxRetries:2,label:'getDriveFileMetadata'});
   if(!res.ok){const err=await res.json().catch(()=>({}));const e=new Error(err?.error?.message||`Failed to inspect current Drive metadata (${res.status}): ${res.statusText}`) as Error&{status?:number};e.status=res.status;throw e;}
-  const data=await res.json().catch(()=>({})); return {id:data?.id||fileId,parents:normalizeParents(data?.parents),...(typeof data?.modifiedTime==='string'?{modifiedTime:data.modifiedTime}:{})};
+  const data=await res.json().catch(()=>({})); const etag=res.headers.get('ETag')||res.headers.get('etag')||undefined;
+  return {id:data?.id||fileId,parents:normalizeParents(data?.parents),...(typeof data?.modifiedTime==='string'?{modifiedTime:data.modifiedTime}:{}),...(etag?{etag}:{})};
 }
 
 /**
