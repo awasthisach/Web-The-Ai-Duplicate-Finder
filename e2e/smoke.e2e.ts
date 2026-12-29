@@ -4,7 +4,7 @@ import type { DriveFile } from '../src/types';
 async function waitForAppStatePersistence(page: import('@playwright/test').Page) {
   await page.waitForFunction(async () => {
     const db = await new Promise<IDBDatabase>((resolve, reject) => {
-      const request = indexedDB.open('DriveSemanticAppDB', 1);
+      const request = indexedDB.open('DriveSemanticAppDB');
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => reject(request.error);
     });
@@ -81,7 +81,7 @@ test('keeps name-and-size duplicate candidates blocked from selection and moving
 
   await page.evaluate(async (files: DriveFile[]) => {
     const db = await new Promise<IDBDatabase>((resolve, reject) => {
-      const request = indexedDB.open('DriveSemanticAppDB', 1);
+      const request = indexedDB.open('DriveSemanticAppDB');
       request.onupgradeneeded = () => {
         if (!request.result.objectStoreNames.contains('appState')) {
           request.result.createObjectStore('appState');
@@ -98,6 +98,7 @@ test('keeps name-and-size duplicate candidates blocked from selection and moving
       transaction.onerror = () => reject(transaction.error);
       transaction.onabort = () => reject(transaction.error);
     });
+    db.close();
   }, duplicateFiles);
 
   await page.reload();
@@ -164,7 +165,7 @@ test('shows only files whose offline bytes exist in IndexedDB', async ({ page })
 
   await page.evaluate(async (files: DriveFile[]) => {
     const openDb = (name: string, storeName: string) => new Promise<IDBDatabase>((resolve, reject) => {
-      const request = indexedDB.open(name, 1);
+      const request = indexedDB.open(name);
       request.onupgradeneeded = () => {
         if (!request.result.objectStoreNames.contains(storeName)) {
           request.result.createObjectStore(storeName);
@@ -182,6 +183,7 @@ test('shows only files whose offline bytes exist in IndexedDB', async ({ page })
       tx.onerror = () => reject(tx.error);
       tx.onabort = () => reject(tx.error);
     });
+    appDb.close();
 
     const offlineDb = await openDb('DriveSemanticOfflineDB', 'offlineBlobs');
     await new Promise<void>((resolve, reject) => {
@@ -191,6 +193,7 @@ test('shows only files whose offline bytes exist in IndexedDB', async ({ page })
       tx.onerror = () => reject(tx.error);
       tx.onabort = () => reject(tx.error);
     });
+    offlineDb.close();
   }, offlineFiles);
 
   await page.reload();

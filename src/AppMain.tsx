@@ -51,11 +51,11 @@ export default function App() {
     driveTruncated, driveNotification, setDriveNotification,
     authErrorModalOpen, setAuthErrorModalOpen, authErrorMessage,
     activeTab, setActiveTab, syncStats, previewFile, setPreviewFile,
-    moveTargetFiles, setMoveTargetFiles, verifyBusy, userProfile,
+    moveTargetFiles, setMoveTargetFiles, verifyBusy, canUndoMove, undoBusy, stuckUndoEntries, userProfile,
     showDriveToast,
     handleUploadFile, handleUploadToDrive, handleConnectDemoDrive,
     handleGoogleSignIn, handleGsiSignIn, handleGoogleSignOut, handleSyncGoogleDrive,
-    handleCorpusChange, handleCreateFolder, handleMoveFilesToFolder,
+    handleCorpusChange, handleCreateFolder, handleMoveFilesToFolder, handleUndoLastMove, handleDismissStuckUndoEntries,
     handleToggleStar, handleToggleOffline, handleVerifyHashes,
     handleAddVaultFile, handleDeleteVaultFile, handleUpdateVaultFile,
   } = useDriveApp();
@@ -265,7 +265,9 @@ export default function App() {
             folders={folders}
             onUploadFile={handleUploadFile}
             onUploadToDrive={handleUploadToDrive}
-            onMoveFilesToFolder={handleMoveFilesToFolder}
+            onMoveFilesToFolder={async (ids, folderId) => {
+              await handleMoveFilesToFolder(ids, folderId);
+            }}
             onCreateFolder={handleCreateFolder}
             onToggleStar={handleToggleStar}
             onToggleOffline={handleToggleOffline}
@@ -313,9 +315,17 @@ export default function App() {
           <React.Suspense fallback={<TabLoadingFallback />}>
             <DuplicateFinder
               files={files}
+              folders={folders}
+              rootLabel={rootLabel}
               onMoveFiles={filesToMove => setMoveTargetFiles(filesToMove)}
+              onMoveToFolder={handleMoveFilesToFolder}
               onVerifyHashes={handleVerifyHashes}
               verifyBusy={verifyBusy}
+              onUndoLastMove={handleUndoLastMove}
+              canUndoMove={canUndoMove}
+              undoBusy={undoBusy}
+              stuckUndoEntries={stuckUndoEntries}
+              onDismissStuckUndo={handleDismissStuckUndoEntries}
             />
           </React.Suspense>
         )}
