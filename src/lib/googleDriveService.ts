@@ -437,7 +437,7 @@ export async function createGoogleDriveFolder(
  * Move a file on Google Drive using addParents / removeParents.
  * Returns the authoritative parents list returned by Drive.
  */
-export async function moveDriveFileToFolder(
+export async function moveDriveFileToFolderUnlocked(
   accessToken: string,
   fileId: string,
   newParentId: string,
@@ -489,6 +489,10 @@ export async function moveDriveFileToFolder(
   };
 }
 
+export async function moveDriveFileToFolder(accessToken:string,fileId:string,newParentId:string,oldParents:string[]=[]):Promise<{id:string;parents:string[]}>{
+  return runWithUndoLock(()=>moveDriveFileToFolderUnlocked(accessToken,fileId,newParentId,oldParents),()=>{const e=new Error('Another Move/Undo operation is already in progress.') as Error&{busy?:boolean};e.busy=true;throw e});
+}
+
 export interface MoveWithLogResult {
   id: string;
   parents: string[];
@@ -512,86 +516,26 @@ function isDefiniteRejectedMoveError(err: unknown): boolean {
  *    IndexedDB update fails after the remote move succeeded, surfaces `logWarning`
  *    while preserving the `pending` record for drift-safe reconciliation on Undo.
  */
-export async function moveDriveFileWithLog(
-  accessToken: string,
-  opts: {
-    batchId: string;
-    fileId: string;
-    fileName: string;
-    newParentId: string;
-    oldParents?: string[];
-    timestamp?: string;
-  }
-): Promise<MoveWithLogResult> {
-  const fromParents = normalizeParents(opts.oldParents);
-  const timestamp = opts.timestamp || new Date().toISOString();
-
-  let pending: MoveLogEntry;
-  try {
-    [pending] = await addMoveLogEntries([
-      {
-        batchId: opts.batchId,
-        fileId: opts.fileId,
-        fileName: opts.fileName,
-        fromParents,
-        toParentId: opts.newParentId,
-        status: 'pending',
-        timestamp,
-        isGoogleDriveItem: true,
-      },
-    ]);
-  } catch (walErr: any) {
-    const blockedErr = new Error(
-      `Move blocked before contacting Google Drive (local Undo log write failed): ${walErr?.message || 'Storage error'}`
-    ) as Error & { walBlocked?: boolean };
-    blockedErr.walBlocked = true;
-    throw blockedErr;
-  }
-
-  let moved: { id: string; parents: string[] };
-  try {
-    moved = await moveDriveFileToFolder(
-      accessToken,
-      opts.fileId,
-      opts.newParentId,
-      fromParents
-    );
-  } catch (err) {
-    if (isDefiniteRejectedMoveError(err) && typeof pending?.id === 'number') {
-      await removeMoveLogEntries([pending.id]).catch(() => {
-        // Pending entry stays for live-parent reconciliation on Undo if cleanup also fails
-      });
-    } else if (!isDefiniteRejectedMoveError(err)) {
-      const wrapped = (err instanceof Error ? err : new Error(String(err))) as Error & {
-        pendingRetained?: boolean;
-      };
-      wrapped.pendingRetained = true;
-      throw wrapped;
-    }
-    throw err;
-  }
-
-  const committed: MoveLogEntry = {
-    ...pending,
-    actualParents: normalizeParents(moved.parents),
-    status: 'committed',
-  };
-
-  let logWarning: string | undefined;
-  try {
-    await updateMoveLogEntry(committed);
-  } catch (err: any) {
-    logWarning =
-      err?.message ||
-      'File moved on Drive, but updating the local Undo log failed. The pending entry was kept for safe reconciliation.';
-  }
-
-  return {
-    id: moved.id,
-    parents: moved.parents,
-    logEntry: logWarning ? pending : committed,
-    ...(logWarning ? { logWarning } : {}),
-  };
+async function moveDriveFileWithLogUnlocked(accessToken:string,opts:{batchId:string;fileId:string;fileName:string;newParentId:string;oldParents?:string[];expectedModifiedTime?:string;timestamp?:string}):Promise<MoveWithLogResult>{
+  const fromParents=normalizeParents(opts.oldParents), timestamp=opts.timestamp||new Date().toISOString();
+  const authoritative=await getDriveFileMetadata(accessToken,opts.fileId);
+  if(opts.oldParents!==undefined&&!parentSetsEqual(authoritative.parents,fromParents)){const e=new Error('Move conflict: the file location changed remotely. Reload before moving it again.') as Error&{conflict?:boolean};e.conflict=true;throw e;}
+  if(opts.expectedModifiedTime&&authoritative.modifiedTime&&authoritative.modifiedTime!==opts.expectedModifiedTime){const e=new Error('Move conflict: the file changed remotely. Reload before moving it again.') as Error&{conflict?:boolean};e.conflict=true;throw e;}
+  let pending:MoveLogEntry;
+  try{[pending]=await addMoveLogEntries([{batchId:opts.batchId,fileId:opts.fileId,fileName:opts.fileName,fromParents:authoritative.parents,toParentId:opts.newParentId,status:'pending',timestamp,isGoogleDriveItem:true}]);}
+  catch(walErr:any){const e=new Error(`Move blocked before contacting Google Drive (local Undo log write failed): ${walErr?.message||'Storage error'}`) as Error&{walBlocked?:boolean};e.walBlocked=true;throw e;}
+  let moved:{id:string;parents:string[]};
+  try{moved=await moveDriveFileToFolderUnlocked(accessToken,opts.fileId,opts.newParentId,authoritative.parents);}
+  catch(err){if(isDefiniteRejectedMoveError(err)&&typeof pending?.id==='number')await removeMoveLogEntries([pending.id]).catch(()=>{});else if(!isDefiniteRejectedMoveError(err)){const w=(err instanceof Error?err:new Error(String(err))) as Error&{pendingRetained?:boolean};w.pendingRetained=true;throw w;}throw err;}
+  const committed:MoveLogEntry={...pending,actualParents:normalizeParents(moved.parents),status:'committed'}; let logWarning:string|undefined;
+  try{await updateMoveLogEntry(committed)}catch(err:any){logWarning=err?.message||'File moved on Drive, but updating the local Undo log failed. The pending entry was kept for safe reconciliation.'}
+  return {id:moved.id,parents:moved.parents,logEntry:logWarning?pending:committed,...(logWarning?{logWarning}:{})};
+}
+export async function moveDriveFileWithLog(accessToken:string,opts:Parameters<typeof moveDriveFileWithLogUnlocked>[1]):Promise<MoveWithLogResult>{
+  return runWithUndoLock(()=>moveDriveFileWithLogUnlocked(accessToken,opts),()=>{const e=new Error('Another Move/Undo operation is already in progress.') as Error&{busy?:boolean};e.busy=true;throw e});
+}
+export async function moveDriveFilesWithLog(accessToken:string,entries:Array<Parameters<typeof moveDriveFileWithLogUnlocked>[1]>):Promise<MoveWithLogResult[]>{
+  return runWithUndoLock(async()=>{const results:MoveWithLogResult[]=[];for(const opts of entries)results.push(await moveDriveFileWithLogUnlocked(accessToken,opts));return results;},()=>{const e=new Error('Another Move/Undo operation is already in progress.') as Error&{busy?:boolean};e.busy=true;throw e});
 }
 
 export interface UndoMoveDrift {
@@ -701,12 +645,18 @@ export async function getDriveFileParents(
   );
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    throw new Error(
-      err?.error?.message || `Failed to inspect current file location (${res.status}): ${res.statusText}`
-    );
+    const e=new Error(err?.error?.message||`Failed to inspect current file location (${res.status}): ${res.statusText}`) as Error&{status?:number};e.status=res.status;throw e;
   }
   const data = await res.json().catch(() => ({}));
   return normalizeParents(data?.parents);
+}
+
+export interface DriveFileMetadata { id:string; parents:string[]; modifiedTime?:string; }
+export async function getDriveFileMetadata(accessToken:string,fileId:string):Promise<DriveFileMetadata>{
+  const safeId=encodeURIComponent(fileId);
+  const res=await fetchWithBackoff(`https://www.googleapis.com/drive/v3/files/${safeId}?supportsAllDrives=true&fields=id,parents,modifiedTime`,{method:'GET',headers:{Authorization:'Bearer '+accessToken,Accept:'application/json'}},{maxRetries:2,label:'getDriveFileMetadata'});
+  if(!res.ok){const err=await res.json().catch(()=>({}));const e=new Error(err?.error?.message||`Failed to inspect current Drive metadata (${res.status}): ${res.statusText}`) as Error&{status?:number};e.status=res.status;throw e;}
+  const data=await res.json().catch(()=>({})); return {id:data?.id||fileId,parents:normalizeParents(data?.parents),...(typeof data?.modifiedTime==='string'?{modifiedTime:data.modifiedTime}:{})};
 }
 
 /**
@@ -853,7 +803,7 @@ export async function undoLastMove(accessToken: string): Promise<UndoMoveResult>
             const err = await res.json().catch(() => ({}));
             const rawMsg: string =
               err?.error?.message || `Undo move failed (${res.status}): ${res.statusText}`;
-            throw new Error(rawMsg);
+            const e=new Error(rawMsg) as Error&{status?:number};e.status=res.status;throw e;
           }
 
           const data = await res.json().catch(() => ({}));
@@ -1040,7 +990,8 @@ export async function uploadFileToDrive(
 export async function downloadDriveFileBytes(
   accessToken: string,
   fileId: string,
-  mimeType: string
+  mimeType: string,
+  signal?: AbortSignal
 ): Promise<{ bytes: ArrayBuffer; contentType: string }> {
   const safeId = encodeURIComponent(fileId);
   let url: string;
@@ -1062,6 +1013,7 @@ export async function downloadDriveFileBytes(
     url,
     {
       headers: { Authorization: 'Bearer ' + accessToken },
+      signal,
     },
     { maxRetries: 2, label: 'downloadDriveFileBytes' }
   );

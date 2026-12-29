@@ -70,45 +70,47 @@ function openAppDB(): Promise<IDBDatabase> {
   return dbPromise;
 }
 
-export async function loadAppState<T>(key: AppStateKey): Promise<T | null> {
-  const db = await openAppDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, 'readonly');
-    const req = tx.objectStore(STORE_NAME).get(key);
-    let value: T | null = null;
-    let requestFailed = false;
+export class AppStateConflictError extends Error {
+  readonly key: AppStateKey; readonly expectedRevision: number; readonly actualRevision: number;
+  constructor(key: AppStateKey, expectedRevision: number, actualRevision: number) {
+    super(`IndexedDB state conflict for ${key}: expected revision ${expectedRevision}, found ${actualRevision}.`);
+    this.name='AppStateConflictError'; this.key=key; this.expectedRevision=expectedRevision; this.actualRevision=actualRevision;
+  }
+}
+function revisionKey(key: AppStateKey): string { return `${key}__rev`; }
 
-    req.onsuccess = () => {
-      value = (req.result as T) ?? null;
-    };
-    req.onerror = () => {
-      requestFailed = true;
-      reject(req.error || new Error('IndexedDB read failed.'));
-    };
-    tx.oncomplete = () => {
-      if (!requestFailed) resolve(value);
-    };
-    tx.onerror = () => {
-      reject(tx.error || new Error('IndexedDB read transaction failed.'));
-    };
-    tx.onabort = () => {
-      reject(tx.error || new Error('IndexedDB read transaction was aborted.'));
-    };
+export async function loadAppStateWithRevision<T>(key: AppStateKey): Promise<{value:T|null; revision:number}> {
+  const db=await openAppDB();
+  return new Promise((resolve,reject)=>{
+    const tx=db.transaction(STORE_NAME,'readonly'), store=tx.objectStore(STORE_NAME);
+    const vr=store.get(key), rr=store.get(revisionKey(key)); let value:T|null=null, revision=0, failed=false;
+    vr.onsuccess=()=>{value=(vr.result as T)??null}; rr.onsuccess=()=>{const x=rr.result; revision=typeof x==='number'&&Number.isFinite(x)&&x>=0?x:0};
+    const fail=(e:Error)=>{failed=true;reject(e)}; vr.onerror=()=>fail(vr.error||new Error('IndexedDB read failed.')); rr.onerror=()=>fail(rr.error||new Error('IndexedDB revision read failed.'));
+    tx.oncomplete=()=>{if(!failed)resolve({value,revision})}; tx.onerror=()=>{if(!failed)fail(tx.error||new Error('IndexedDB read transaction failed.'))}; tx.onabort=()=>{if(!failed)fail(tx.error||new Error('IndexedDB read transaction was aborted.'))};
   });
 }
+export async function loadAppState<T>(key: AppStateKey): Promise<T|null> { return (await loadAppStateWithRevision<T>(key)).value; }
 
-export async function saveAppState<T>(key: AppStateKey, value: T): Promise<void> {
-  const db = await openAppDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, 'readwrite');
-    tx.objectStore(STORE_NAME).put(value, key);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => {
-      reject(tx.error || new Error('IndexedDB write transaction failed.'));
+export async function saveAppStateIfRevision<T>(key:AppStateKey,value:T,expectedRevision:number):Promise<number>{
+  const db=await openAppDB();
+  return new Promise((resolve,reject)=>{
+    const tx=db.transaction(STORE_NAME,'readwrite'), store=tx.objectStore(STORE_NAME), rr=store.get(revisionKey(key)); let failed=false;
+    rr.onsuccess=()=>{const x=rr.result, actual=typeof x==='number'&&Number.isFinite(x)&&x>=0?x:0;
+      if(actual!==expectedRevision){failed=true;tx.abort();reject(new AppStateConflictError(key,expectedRevision,actual));return;}
+      store.put(value,key); store.put(actual+1,revisionKey(key)); tx.oncomplete=()=>resolve(actual+1);
     };
-    tx.onabort = () => {
-      reject(tx.error || new Error('IndexedDB write transaction was aborted.'));
-    };
+    rr.onerror=()=>{failed=true;reject(rr.error||new Error('IndexedDB revision read failed.'))};
+    tx.onerror=()=>{if(!failed)reject(tx.error||new Error('IndexedDB write transaction failed.'))};
+    tx.onabort=()=>{if(!failed)reject(tx.error||new Error('IndexedDB write transaction was aborted.'))};
+  });
+}
+export async function saveAppState<T>(key:AppStateKey,value:T):Promise<void>{
+  const db=await openAppDB();
+  return new Promise((resolve,reject)=>{
+    const tx=db.transaction(STORE_NAME,'readwrite'), store=tx.objectStore(STORE_NAME), rr=store.get(revisionKey(key)); let failed=false;
+    rr.onsuccess=()=>{const x=rr.result, rev=typeof x==='number'&&Number.isFinite(x)&&x>=0?x:0; store.put(value,key); store.put(rev+1,revisionKey(key));};
+    rr.onerror=()=>{failed=true;reject(rr.error||new Error('IndexedDB revision read failed.'))};
+    tx.oncomplete=()=>{if(!failed)resolve()}; tx.onerror=()=>{if(!failed)reject(tx.error||new Error('IndexedDB write transaction failed.'))}; tx.onabort=()=>{if(!failed)reject(tx.error||new Error('IndexedDB write transaction was aborted.'))};
   });
 }
 
