@@ -604,7 +604,15 @@ export async function runWithUndoLock<T>(
       }
     );
   }
-  return onBusy();
+  if (typeof window !== 'undefined') {
+    return onBusy();
+  }
+  undoInFlight = true;
+  try {
+    return await fn();
+  } finally {
+    undoInFlight = false;
+  }
 }
 
 /**
