@@ -61,6 +61,11 @@ export function expandSemanticTerms(token: string): string[] {
   return related ? Array.from(related) : [];
 }
 
+function containsTerm(text: string, term: string): boolean {
+  // Treat punctuation as a token boundary; never match short concepts inside unrelated words.
+  return tokenize(text.replace(/[._-]/g, ' ')).includes(term);
+}
+
 function hasPrefixStemMatch(haystackTokens: string[], queryToken: string): boolean {
   if (queryToken.length < 3) return false;
   return haystackTokens.some(ht => ht.startsWith(queryToken) || (ht.length >= 4 && queryToken.startsWith(ht)));
@@ -97,25 +102,25 @@ export function scoreFileByKeyword(
       tokenScore += 100;
       matchedFields.push('name');
       sawExact = true;
-    } else if (lowerName.includes(token)) {
+    } else if (containsTerm(lowerName, token)) {
       tokenScore += 30;
       matchedFields.push('name');
       sawExact = true;
     }
 
-    if (tagsStr.includes(token)) {
+    if (containsTerm(tagsStr, token)) {
       tokenScore += 20;
       matchedFields.push('tags');
       sawExact = true;
     }
 
-    if (lowerCat.includes(token)) {
+    if (containsTerm(lowerCat, token)) {
       tokenScore += 15;
       matchedFields.push('category');
       sawExact = true;
     }
 
-    if (lowerDesc.includes(token)) {
+    if (containsTerm(lowerDesc, token)) {
       tokenScore += 10;
       matchedFields.push('description');
       sawExact = true;
@@ -125,19 +130,19 @@ export function scoreFileByKeyword(
     if (tokenScore === 0) {
       const semanticPeers = expandSemanticTerms(token);
       for (const peer of semanticPeers) {
-        if (lowerName.includes(peer)) {
+        if (containsTerm(lowerName, peer)) {
           tokenScore += 22;
           matchedFields.push('name (semantic)');
           sawSemantic = true;
           break;
         }
-        if (tagsStr.includes(peer) || lowerCat.includes(peer)) {
+        if (containsTerm(tagsStr, peer) || containsTerm(lowerCat, peer)) {
           tokenScore += 14;
           matchedFields.push('tags (semantic)');
           sawSemantic = true;
           break;
         }
-        if (lowerDesc.includes(peer)) {
+        if (containsTerm(lowerDesc, peer)) {
           tokenScore += 9;
           matchedFields.push('description (semantic)');
           sawSemantic = true;

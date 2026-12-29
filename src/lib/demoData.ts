@@ -9,7 +9,7 @@ export const INITIAL_DEMO_FILES: DriveFile[] = [
     modifiedTime: new Date(Date.now() - 1000 * 60 * 60 * 24 * 2).toISOString(),
     createdTime: new Date(Date.now() - 1000 * 60 * 60 * 24 * 30).toISOString(),
     category: 'spreadsheet',
-    isOffline: true,
+    isOffline: false,
     isEncrypted: false,
     contentHash: 'hash-q3-fin-2026',
     tags: ['finance', 'quarterly', 'revenue', 'budget', 'spreadsheet'],
@@ -45,7 +45,7 @@ export const INITIAL_DEMO_FILES: DriveFile[] = [
     modifiedTime: new Date(Date.now() - 1000 * 60 * 60 * 48).toISOString(),
     createdTime: new Date(Date.now() - 1000 * 60 * 60 * 24 * 60).toISOString(),
     category: 'document',
-    isOffline: true,
+    isOffline: false,
     isEncrypted: false,
     contentHash: 'hash-marketing-brand-2026',
     tags: ['marketing', 'brand', 'campaign', 'pr', 'document'],
@@ -63,13 +63,13 @@ export const INITIAL_DEMO_FILES: DriveFile[] = [
     modifiedTime: new Date(Date.now() - 1000 * 60 * 60 * 6).toISOString(),
     createdTime: new Date(Date.now() - 1000 * 60 * 60 * 24 * 10).toISOString(),
     category: 'code',
-    isOffline: true,
+    isOffline: false,
     isEncrypted: false,
     contentHash: 'hash-ml-neural-vec-2026',
     tags: ['python', 'neural', 'embeddings', 'algorithms', 'code'],
     semanticSummary: 'Python vector calculation pipeline utilizing cosine similarity, nearest neighbor indexing, and batch embeddings normalization.',
     starred: false,
-    isGoogleDriveItem: false,
+    isGoogleDriveItem: true,
     description: 'Core embedding generator script and dimensional vector utilities.',
   },
   {
@@ -111,7 +111,10 @@ export const INITIAL_DEMO_FILES: DriveFile[] = [
 ];
 
 export const INITIAL_FOLDERS: FolderItem[] = [
-  { id: 'f-1', name: 'Financial Records', fileCount: 1 },
-  { id: 'f-2', name: 'Engineering & AI', fileCount: 2 },
-  { id: 'f-3', name: 'Marketing & Brand', fileCount: 1 },
+  { id: 'f-1', name: 'Financial Records', fileCount: 1, isGoogleDriveFolder: true },
+  { id: 'f-2', name: 'Engineering & AI', fileCount: 2, isGoogleDriveFolder: true },
+  { id: 'f-3', name: 'Marketing & Brand', fileCount: 1, isGoogleDriveFolder: true },
 ];
+
+export const DEMO_FILE_IDS = new Set(INITIAL_DEMO_FILES.map(file => file.id));
+export const DEMO_FOLDER_IDS = new Set(INITIAL_FOLDERS.map(folder => folder.id));

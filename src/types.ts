@@ -29,6 +29,8 @@ export interface DriveFile {
   isOffline: boolean;
   isEncrypted: boolean;
   contentHash: string;
+  /** Modified time associated with a locally computed SHA-256 of a Drive file. */
+  contentHashModifiedTime?: string;
   md5Checksum?: string;
   tags: string[];
   semanticSummary: string;
@@ -58,6 +60,8 @@ export interface FolderItem {
 
 export interface VaultFile {
   id: string;
+  /** Version 2 stores the note body and identifying metadata in one encrypted payload. */
+  formatVersion?: 2;
   name: string;
   encryptedData: string;
   iv: string;

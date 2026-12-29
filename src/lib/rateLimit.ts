@@ -1,7 +1,40 @@
 /** Google Drive / API rate-limit helpers: exponential backoff + jitter + Retry-After. */
 
+const RATE_LIMIT_REASONS = new Set([
+  'rateLimitExceeded',
+  'userRateLimitExceeded',
+  'dailyLimitExceeded',
+  'sharingRateLimitExceeded',
+]);
+
 export function isRateLimitStatus(status: number): boolean {
-  return status === 429 || status === 403;
+  return status === 429;
+}
+
+async function isRetryableRateLimitResponse(response: Response): Promise<boolean> {
+  if (response.status === 429) return true;
+  if (response.status !== 403) return false;
+  if (response.headers.has('Retry-After')) return true;
+
+  try {
+    const body = await response.clone().json();
+    const reasons: string[] = body?.error?.errors?.map((item: { reason?: string }) => item.reason || '') || [];
+    return reasons.some(reason => RATE_LIMIT_REASONS.has(reason));
+  } catch {
+    return false;
+  }
+}
+
+function isSafeToRetry(method?: string): boolean {
+  return ['GET', 'HEAD', 'OPTIONS'].includes((method || 'GET').toUpperCase());
+}
+
+function getRetryAfterMs(value: string | null): number | null {
+  if (!value) return null;
+  const seconds = Number(value);
+  if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1000;
+  const date = Date.parse(value);
+  return Number.isNaN(date) ? null : Math.max(0, date - Date.now());
 }
 
 export async function sleep(ms: number, signal?: AbortSignal): Promise<void> {
@@ -30,7 +63,8 @@ export type BackoffOpts = {
 };
 
 /**
- * fetch with exponential backoff on 429 / rate-limit 403.
+ * Retries rate-limited responses and transient network errors only for
+ * idempotent read methods. Mutating requests are never replayed automatically.
  * Pass AbortSignal via init.signal — aborted requests are not retried.
  */
 export async function fetchWithBackoff(
@@ -40,6 +74,8 @@ export async function fetchWithBackoff(
 ): Promise<Response> {
   const maxRetries = opts.maxRetries ?? 5;
   const baseMs = opts.baseMs ?? 500;
+  const requestMethod = init?.method ?? (typeof Request !== 'undefined' && input instanceof Request ? input.method : 'GET');
+  const retrySafe = isSafeToRetry(requestMethod);
   let last: Response | null = null;
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
@@ -65,17 +101,17 @@ export async function fetchWithBackoff(
     try {
       const res = await fetch(input, attemptInit);
       last = res;
-      if (res.ok) return res;
-      if (!isRateLimitStatus(res.status) || attempt === maxRetries) {
+      if (res.ok || !retrySafe || attempt === maxRetries || !(await isRetryableRateLimitResponse(res))) {
         return res;
       }
-      const retryAfter = res.headers.get('Retry-After');
+
+      const retryAfterMs = getRetryAfterMs(res.headers.get('Retry-After'));
       let waitMs = baseMs * Math.pow(2, attempt);
-      if (retryAfter) {
-        const sec = parseInt(retryAfter, 10);
-        if (!Number.isNaN(sec) && sec > 0) waitMs = Math.max(waitMs, sec * 1000);
+      if (retryAfterMs !== null) {
+        waitMs = Math.max(waitMs, retryAfterMs);
+      } else {
+        waitMs = Math.round(waitMs * (0.75 + Math.random() * 0.5));
       }
-      waitMs = Math.round(waitMs * (0.75 + Math.random() * 0.5));
       waitMs = Math.min(waitMs, 60_000);
       console.warn(
         `[rateLimit] ${opts.label || 'Drive API'} ${res.status}, retry ${attempt + 1}/${maxRetries} in ${waitMs}ms`
@@ -85,7 +121,7 @@ export async function fetchWithBackoff(
       if (init?.signal?.aborted || err?.name === 'AbortError') {
         throw err;
       }
-      if (attempt >= maxRetries) {
+      if (!retrySafe || attempt >= maxRetries) {
         console.warn(`[rateLimit] ${opts.label || 'Fetch'} network retries exhausted: ${err?.message || err}`);
         throw err;
       }

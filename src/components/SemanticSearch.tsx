@@ -33,14 +33,14 @@ export const SemanticSearch: React.FC<SemanticSearchProps> = ({
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <div className="flex items-center gap-2">
             <Sparkles className="w-5 h-5 text-amber-300" />
-            <h2 className="text-base font-bold">Semantic &amp; Cross-Lingual Search</h2>
+            <h2 className="text-base font-bold">Cross-Lingual Keyword Search</h2>
           </div>
           <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-white/15 border border-white/25">
             Hindi · Hinglish · English
           </span>
         </div>
         <p className="text-xs text-blue-100 max-w-2xl">
-          Find Drive files by meaning, concept, or keyword — 100% locally in your browser (e.g. searching &ldquo;employment&rdquo; finds &ldquo;बेरोजगारी&rdquo;, &ldquo;hemp&rdquo; finds &ldquo;भांग&rdquo;).
+          Find Drive files with keywords and curated Hindi / Hinglish / English concept matches — entirely in your browser, without a neural embedding model or remote AI service.
         </p>
         <div className="relative">
           <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-400" />

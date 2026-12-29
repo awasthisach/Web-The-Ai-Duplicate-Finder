@@ -3,17 +3,22 @@ import { Lock, Plus, Trash2, KeyRound, Eye, EyeOff, ShieldCheck, AlertCircle } f
 import { VaultFile } from '../types';
 import { formatBytes } from '../lib/driveApi';
 import { encryptVaultText, decryptVaultText } from '../lib/vaultCrypto';
+import { decodeVaultNotePayload, encodeVaultNotePayload, VaultNoteMetadata } from '../lib/vaultRecord';
+import { migrateVaultNoteToV2 } from '../lib/vaultMigration';
+import { createUniqueId } from '../lib/uniqueId';
 
 interface PrivacyVaultProps {
   vaultFiles: VaultFile[];
-  onAddVaultFile: (file: VaultFile) => void;
-  onDeleteVaultFile: (id: string) => void;
+  onAddVaultFile: (file: VaultFile) => Promise<void>;
+  onDeleteVaultFile: (id: string) => Promise<void>;
+  onUpdateVaultFile: (file: VaultFile) => Promise<void>;
 }
 
 export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
   vaultFiles,
   onAddVaultFile,
   onDeleteVaultFile,
+  onUpdateVaultFile,
 }) => {
   const [noteTitle, setNoteTitle] = useState('');
   const [noteContent, setNoteContent] = useState('');
@@ -26,35 +31,52 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
   const [activeDecryptId, setActiveDecryptId] = useState<string | null>(null);
   const [unlockPassphrase, setUnlockPassphrase] = useState('');
   const [decryptedText, setDecryptedText] = useState<Record<string, string>>({});
+  const [decryptedMetadata, setDecryptedMetadata] = useState<Record<string, VaultNoteMetadata>>({});
   const [decryptError, setDecryptError] = useState<string | null>(null);
   const [isDecrypting, setIsDecrypting] = useState(false);
+  const [migrationPassphrase, setMigrationPassphrase] = useState('');
+  const [migrationConfirmPassphrase, setMigrationConfirmPassphrase] = useState('');
+  const [migrationTargetId, setMigrationTargetId] = useState<string | null>(null);
+  const [migrationBusy, setMigrationBusy] = useState(false);
+  const [migrationError, setMigrationError] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
     if (!noteTitle.trim() || !noteContent.trim()) return;
-    if (passphrase.length < 4) {
-      setFormError('Passphrase must be at least 4 characters.');
+    if (passphrase.length < 12) {
+      setFormError('Passphrase must be at least 12 characters.');
       return;
     }
 
     setIsEncrypting(true);
     try {
-      const payload = await encryptVaultText(noteContent, passphrase);
-      const newVaultItem: VaultFile = {
-        id: 'vault-' + Date.now(),
+      const metadata: VaultNoteMetadata = {
         name: noteTitle.trim(),
-        encryptedData: payload.encryptedData,
-        iv: payload.iv,
-        salt: payload.salt,
-        size: new TextEncoder().encode(noteContent).byteLength,
-        createdTime: new Date().toISOString(),
         category: 'document',
         tags: ['vault', 'aes-gcm-256'],
         description: 'Encrypted with PBKDF2 + AES-GCM-256',
+        size: new TextEncoder().encode(noteContent).byteLength,
+        createdTime: new Date().toISOString(),
+      };
+      const payload = await encryptVaultText(encodeVaultNotePayload(noteContent, metadata), passphrase);
+      const newVaultItem: VaultFile = {
+        id: createUniqueId('vault'),
+        formatVersion: 2,
+        name: 'Encrypted note',
+        encryptedData: payload.encryptedData,
+        iv: payload.iv,
+        salt: payload.salt,
+        size: 0,
+        createdTime: '',
+        category: 'document',
+        tags: [],
       };
 
-      onAddVaultFile(newVaultItem);
+      // Keep the form contents until IndexedDB confirms the encrypted record is durable.
+      await onAddVaultFile(newVaultItem);
       setNoteTitle('');
       setNoteContent('');
       setPassphrase('');
@@ -86,7 +108,11 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
           { encryptedData: vf.encryptedData, iv: vf.iv, salt: vf.salt },
           unlockPassphrase
         );
-        setDecryptedText(prev => ({ ...prev, [vf.id]: plaintext }));
+        const decoded = decodeVaultNotePayload(plaintext);
+        setDecryptedText(prev => ({ ...prev, [vf.id]: decoded.content }));
+        if (decoded.version === 2) {
+          setDecryptedMetadata(prev => ({ ...prev, [vf.id]: decoded.metadata }));
+        }
       }
       setUnlockPassphrase('');
       setActiveDecryptId(null);
@@ -97,7 +123,48 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
     }
   };
 
+  const handleMigrate = async (vf: VaultFile) => {
+    const content = decryptedText[vf.id];
+    if (content === undefined) return;
+    if (migrationPassphrase.length < 12) {
+      setMigrationError('New passphrase must be at least 12 characters.');
+      return;
+    }
+
+    if (migrationPassphrase !== migrationConfirmPassphrase) {
+      setMigrationError('Passphrases do not match.');
+      return;
+    }
+
+    setMigrationBusy(true);
+    setMigrationError(null);
+    try {
+      const migrated = await migrateVaultNoteToV2(vf, content, migrationPassphrase);
+      // Persist the complete replacement before reporting success or hiding the old plaintext.
+      await onUpdateVaultFile(migrated);
+      setMigrationPassphrase('');
+      setMigrationConfirmPassphrase('');
+      setMigrationTargetId(null);
+      handleHide(vf.id);
+    } catch (err: any) {
+      setMigrationError(err?.message || 'Could not migrate this vault note.');
+    } finally {
+      setMigrationBusy(false);
+    }
+  };
+
   const handleHide = (id: string) => {
+    if (migrationTargetId === id) {
+      setMigrationTargetId(null);
+      setMigrationPassphrase('');
+      setMigrationConfirmPassphrase('');
+      setMigrationError(null);
+    }
+    setDecryptedMetadata(prev => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
     setDecryptedText(prev => {
       const next = { ...prev };
       delete next[id];
@@ -105,14 +172,22 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
     });
   };
 
-  const handleDelete = (id: string) => {
-    handleHide(id);
-    if (activeDecryptId === id) {
-      setActiveDecryptId(null);
-      setUnlockPassphrase('');
-      setDecryptError(null);
+  const handleDelete = async (id: string) => {
+    setDeleteError(null);
+    setIsDeleting(true);
+    try {
+      await onDeleteVaultFile(id);
+      handleHide(id);
+      if (activeDecryptId === id) {
+        setActiveDecryptId(null);
+        setUnlockPassphrase('');
+        setDecryptError(null);
+      }
+    } catch (err: any) {
+      setDeleteError(err?.message || 'Could not delete this Vault note from local storage.');
+    } finally {
+      setIsDeleting(false);
     }
-    onDeleteVaultFile(id);
   };
 
   return (
@@ -131,12 +206,13 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
                 </span>
               </div>
               <p className="text-xs text-zinc-600 dark:text-zinc-400">
-                Zero-knowledge client-side encryption using PBKDF2 (310,000 iterations) &amp; AES-GCM.
+                Client-side encryption using PBKDF2 (310,000 iterations) &amp; AES-GCM; note titles and metadata are encrypted for new records.
               </p>
             </div>
           </div>
           <button
             type="button"
+            disabled={isEncrypting}
             onClick={() => {
               setIsAdding(!isAdding);
               setFormError(null);
@@ -170,11 +246,11 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
           />
           <input
             type="password"
-            placeholder="Encryption passphrase (min 4 characters — remember this to decrypt)"
+            placeholder="Encryption passphrase (min 12 characters — remember this to decrypt)"
             value={passphrase}
             onChange={e => setPassphrase(e.target.value)}
             className="w-full px-3 py-2 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs"
-            minLength={4}
+            minLength={12}
             required
           />
           {formError && (
@@ -186,6 +262,7 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
           <div className="flex justify-end gap-2">
             <button
               type="button"
+              disabled={isEncrypting}
               onClick={() => {
                 setIsAdding(false);
                 setFormError(null);
@@ -199,12 +276,15 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
               disabled={isEncrypting}
               className="px-4 py-1.5 rounded-xl bg-purple-600 text-white text-xs font-semibold hover:bg-purple-700 disabled:opacity-60"
             >
-              {isEncrypting ? 'Encrypting…' : 'Encrypt & Save'}
+              {isEncrypting ? 'Encrypting & saving…' : 'Encrypt & Save'}
             </button>
           </div>
         </form>
       )}
 
+      {deleteError && (
+        <p className="text-xs text-rose-600 dark:text-rose-400">{deleteError}</p>
+      )}
       <div className="space-y-2">
         {vaultFiles.length === 0 ? (
           <div className="text-center py-12 border border-dashed border-zinc-200 dark:border-zinc-800 rounded-2xl">
@@ -213,6 +293,7 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
         ) : (
           vaultFiles.map(vf => {
             const isLegacy = vf.iv.startsWith('iv-') && vf.salt.startsWith('salt-');
+            const hasLegacyPlaintextMetadata = !vf.formatVersion && !isLegacy;
             const isUnlocked = Object.prototype.hasOwnProperty.call(decryptedText, vf.id);
             const isPrompting = activeDecryptId === vf.id;
 
@@ -228,15 +309,20 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
                     </div>
                     <div className="min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <h4 className="text-xs font-semibold truncate">{vf.name}</h4>
+                        <h4 className="text-xs font-semibold truncate">{decryptedMetadata[vf.id]?.name || vf.name}</h4>
                         {isLegacy && (
                           <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300">
                             Legacy (unencrypted base64)
                           </span>
                         )}
+                        {hasLegacyPlaintextMetadata && (
+                          <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300">
+                            Legacy metadata (plaintext)
+                          </span>
+                        )}
                       </div>
                       <p className="text-[10px] text-zinc-500">
-                        {formatBytes(vf.size)} • Created {new Date(vf.createdTime).toLocaleDateString()}
+                        {vf.formatVersion === 2 && !isUnlocked ? 'Encrypted metadata' : <>{formatBytes(decryptedMetadata[vf.id]?.size ?? vf.size)} • Created {new Date(decryptedMetadata[vf.id]?.createdTime || vf.createdTime).toLocaleDateString()}</>}
                       </p>
                     </div>
                   </div>
@@ -244,6 +330,7 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
                     {isUnlocked ? (
                       <button
                         type="button"
+                        disabled={migrationBusy && migrationTargetId === vf.id}
                         onClick={() => handleHide(vf.id)}
                         className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-zinc-200 dark:border-zinc-700 text-[11px] font-semibold hover:bg-zinc-100 dark:hover:bg-zinc-800"
                         title="Hide note"
@@ -266,7 +353,8 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
                     )}
                     <button
                       type="button"
-                      onClick={() => handleDelete(vf.id)}
+                      disabled={migrationBusy || isDeleting}
+                      onClick={() => { void handleDelete(vf.id); }}
                       className="p-1.5 rounded-lg text-zinc-400 hover:text-rose-600"
                       title="Delete note"
                     >
@@ -308,10 +396,75 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
                 )}
 
                 {isUnlocked && (
-                  <div className="px-3.5 pb-3.5 pt-2 border-t border-zinc-100 dark:border-zinc-800 bg-purple-50/40 dark:bg-purple-950/20">
+                  <div className="px-3.5 pb-3.5 pt-2 border-t border-zinc-100 dark:border-zinc-800 bg-purple-50/40 dark:bg-purple-950/20 space-y-3">
                     <pre className="text-xs whitespace-pre-wrap break-words font-mono text-zinc-800 dark:text-zinc-200">
                       {decryptedText[vf.id]}
                     </pre>
+                    {!vf.formatVersion && (
+                      <div className="rounded-lg border border-amber-200 dark:border-amber-900/60 p-3 space-y-2">
+                        <p className="text-[11px] text-amber-800 dark:text-amber-300">
+                          This legacy note still has plaintext metadata. Migrate it to encrypt the title and metadata with the note body. This replaces the old record only after the encrypted replacement is successfully saved.
+                        </p>
+                        {migrationTargetId === vf.id ? (
+                          <>
+                            <input
+                              type="password"
+                              value={migrationPassphrase}
+                              onChange={e => setMigrationPassphrase(e.target.value)}
+                              placeholder="New passphrase (minimum 12 characters)"
+                              minLength={12}
+                              className="w-full px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs"
+                            />
+                            {migrationError && (
+                              <p className="text-[11px] text-rose-600 dark:text-rose-400">{migrationError}</p>
+                            )}
+                            <input
+                              type="password"
+                              value={migrationConfirmPassphrase}
+                              onChange={e => setMigrationConfirmPassphrase(e.target.value)}
+                              placeholder="Confirm new passphrase"
+                              minLength={12}
+                              className="w-full px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs"
+                            />
+                            <div className="flex justify-end gap-2">
+                              <button
+                                type="button"
+                                disabled={migrationBusy}
+                                onClick={() => {
+                                  setMigrationTargetId(null);
+                                  setMigrationPassphrase('');
+                                  setMigrationConfirmPassphrase('');
+                                  setMigrationError(null);
+                                }}
+                                className="px-2.5 py-1 rounded-lg border border-zinc-200 dark:border-zinc-700 text-[11px]"
+                              >
+                                Cancel
+                              </button>
+                              <button
+                                type="button"
+                                disabled={migrationBusy || migrationPassphrase.length < 12 || !migrationConfirmPassphrase}
+                                onClick={() => handleMigrate(vf)}
+                                className="px-3 py-1 rounded-lg bg-amber-600 text-white text-[11px] font-semibold disabled:opacity-50"
+                              >
+                                {migrationBusy ? 'Migrating…' : 'Encrypt & Migrate'}
+                              </button>
+                            </div>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMigrationTargetId(vf.id);
+                              setMigrationPassphrase('');
+                              setMigrationError(null);
+                            }}
+                            className="px-3 py-1.5 rounded-lg bg-amber-600 text-white text-[11px] font-semibold"
+                          >
+                            Migrate to encrypted metadata
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

@@ -14,6 +14,7 @@ import { encryptVaultText, decryptVaultText, computeSha256Hex } from '../vaultCr
 import { googleSignOut, setCachedAccessToken } from '../firebaseAuth';
 import { formatDate } from '../driveApi';
 import { readSavedDriveCorpus } from '../../hooks/useDriveApp';
+import { createUniqueId } from '../uniqueId';
 import { DriveFile } from '../../types';
 
 function makeFile(overrides: Partial<DriveFile>): DriveFile {
@@ -398,7 +399,7 @@ describe('Polish & edge-case guards', () => {
 
     const fuzzyResults = runSemanticSearch('harves', files);
     expect(fuzzyResults.map(r => r.file.id)).toContain('sem-2');
-    expect(fuzzyResults.find(r => r.file.id === 'sem-2')?.matchType).toBe('exact');
+    expect(fuzzyResults.find(r => r.file.id === 'sem-2')?.matchType).toBe('fuzzy');
   });
 
   it('tags Google Drive shortcuts using shortcutDetails.targetMimeType', async () => {
@@ -426,5 +427,14 @@ describe('Polish & edge-case guards', () => {
     expect(files[0].category).toBe('pdf');
     expect(files[0].tags).toContain('shortcut');
     expect(String(fetchMock.mock.calls[0][0])).toContain('shortcutDetails');
+  });
+});
+
+
+describe('unique ID generation', () => {
+  it('generates distinct IDs for rapid same-prefix records', () => {
+    const ids = Array.from({ length: 1000 }, () => createUniqueId('file'));
+    expect(new Set(ids).size).toBe(1000);
+    expect(ids.every(id => id.startsWith('file-'))).toBe(true);
   });
 });

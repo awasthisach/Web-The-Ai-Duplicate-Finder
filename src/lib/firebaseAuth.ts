@@ -15,6 +15,8 @@ const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
 export const auth = getAuth(app);
 
 export const SCOPES = [
+  'openid',
+  'email',
   'https://www.googleapis.com/auth/drive',
 ];
 
@@ -29,6 +31,8 @@ provider.setCustomParameters({
 // Keep OAuth access tokens in memory only (never in sessionStorage/localStorage)
 let cachedAccessToken: string | null = null;
 let tokenExpiresAt: number = 0;
+let cachedTokenUid: string | null = null;
+let cachedTokenEmail: string | null = null;
 let isSigningIn = false;
 
 function isInIframe(): boolean {
@@ -46,13 +50,39 @@ function makeAuthError(message: string, code: string): Error & { code: string } 
   return err;
 }
 
-function persistToken(token: string | null, expiresInSeconds?: number) {
+function persistToken(token: string | null, expiresInSeconds?: number, userUid?: string, userEmail?: string) {
   cachedAccessToken = token;
-  if (token && expiresInSeconds && expiresInSeconds > 0) {
-    tokenExpiresAt = Date.now() + expiresInSeconds * 1000;
-  } else if (!token) {
-    tokenExpiresAt = 0;
-  }
+  cachedTokenUid = token ? userUid || null : null;
+  cachedTokenEmail = token && userEmail ? userEmail.trim().toLowerCase() : null;
+  tokenExpiresAt = token && expiresInSeconds && expiresInSeconds > 0
+    ? Date.now() + expiresInSeconds * 1000
+    : 0;
+}
+
+export function isTokenBoundToUser(tokenUid: string | null, userUid: string): boolean {
+  return tokenUid !== null && tokenUid === userUid;
+}
+
+/**
+ * Firebase-provider tokens require the exact Firebase UID. Standalone GIS tokens
+ * are usable without a Firebase session, or with one only when the Google account
+ * email matches the active Firebase account.
+ */
+export function isTokenUsableForAuth(
+  tokenUid: string | null,
+  currentUid: string | null,
+  tokenEmail: string | null,
+  currentEmail: string | null
+): boolean {
+  if (tokenUid !== null) return currentUid !== null && tokenUid === currentUid;
+  if (currentUid === null) return true;
+  return !!tokenEmail && !!currentEmail && tokenEmail === currentEmail.trim().toLowerCase();
+}
+
+async function waitForAuthStateReady(): Promise<void> {
+  // currentUser is null both when no session exists and while Firebase is still
+  // restoring persisted auth state. Resolve that ambiguity before accepting GIS.
+  await auth.authStateReady();
 }
 
 function isTokenExpired(): boolean {
@@ -120,36 +150,50 @@ export const requestGsiToken = (
             return;
           }
           const expiresIn = Number(tokenResponse.expires_in) || 3600;
-          persistToken(accessToken, expiresIn);
 
           try {
-            const userRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+            const userRes = await fetch('https://openidconnect.googleapis.com/v1/userinfo', {
               headers: { Authorization: `Bearer ${accessToken}` },
             });
-            if (userRes.ok) {
-              const userData = await userRes.json();
-              settleResolve({
-                user: {
-                  displayName: userData.name || 'Google Drive User',
-                  email: userData.email || '',
-                  photoURL: userData.picture || '',
-                } as any,
-                accessToken,
-              });
-              return;
+            if (!userRes.ok) {
+              throw makeAuthError(
+                'Google could not verify the selected account. Please try signing in again.',
+                'auth/google-userinfo-failed'
+              );
             }
-          } catch {
-            // Fallback
-          }
 
-          settleResolve({
-            user: {
-              displayName: 'Google Drive User',
-              email: '',
-              photoURL: '',
-            } as any,
-            accessToken,
-          });
+            const userData = await userRes.json();
+            if (
+              userData.email_verified !== true ||
+              typeof userData.email !== 'string' ||
+              !userData.email.trim()
+            ) {
+              throw makeAuthError(
+                'Google did not return a verified email for the selected account.',
+                'auth/unverified-google-email'
+              );
+            }
+
+            persistToken(accessToken, expiresIn, undefined, userData.email);
+            settleResolve({
+              user: {
+                displayName: userData.name || 'Google Drive User',
+                email: userData.email,
+                photoURL: userData.picture || '',
+              } as any,
+              accessToken,
+            });
+          } catch (error) {
+            persistToken(null);
+            settleReject(
+              error instanceof Error && 'code' in error
+                ? error
+                : makeAuthError(
+                    'Unable to verify the selected Google account. Check your connection and try again.',
+                    'auth/google-userinfo-failed'
+                  )
+            );
+          }
         },
         error_callback: (error: any) => {
           if (error?.type === 'popup_failed_to_open') {
@@ -202,7 +246,7 @@ export const initAuth = (
       if (result) {
         const credential = GoogleAuthProvider.credentialFromResult(result);
         if (credential?.accessToken) {
-          persistToken(credential.accessToken, 3600);
+          persistToken(credential.accessToken, 3600, result.user.uid);
           notifySuccess(result.user, cachedAccessToken!);
         }
       }
@@ -213,16 +257,21 @@ export const initAuth = (
 
   return onAuthStateChanged(auth, async (user: User | null) => {
     if (user) {
-      if (cachedAccessToken && !isTokenExpired()) {
+      if (cachedAccessToken && !isTokenExpired() && isTokenUsableForAuth(cachedTokenUid, user.uid, cachedTokenEmail, user.email)) {
         if (!isSigningIn) notifySuccess(user, cachedAccessToken);
       } else if (!isSigningIn) {
+        // A Firebase account change invalidates any cached token tied to the old identity.
+        if (cachedAccessToken) persistToken(null);
         lastNotifiedUid = null;
         if (onAuthFailure) onAuthFailure();
       }
     } else {
       lastNotifiedUid = null;
-      persistToken(null);
-      if (onAuthFailure) onAuthFailure();
+      const standaloneGsiTokenIsActive = cachedAccessToken && !isTokenExpired() && cachedTokenUid === null;
+      if (!standaloneGsiTokenIsActive) {
+        persistToken(null);
+        if (onAuthFailure) onAuthFailure();
+      }
     }
   });
 };
@@ -242,11 +291,8 @@ export const googleSignIn = async (): Promise<{
     const credential = GoogleAuthProvider.credentialFromResult(result);
     const token = credential?.accessToken;
     if (token) {
-      persistToken(token, 3600);
+      persistToken(token, 3600, result.user.uid);
       return { user: result.user, accessToken: token };
-    }
-    if (cachedAccessToken && !isTokenExpired()) {
-      return { user: result.user, accessToken: cachedAccessToken };
     }
     throw makeAuthError(
       'Signed in with Google, but no Drive access token was returned. Please try Direct Google Sign-In (GIS).',
@@ -295,7 +341,16 @@ export const signInWithGsi = async (): Promise<{
       throw makeAuthError('Google OAuth Client ID is not configured.', 'auth/missing-client-id');
     }
     const gsiResult = await requestGsiToken(cid, 'select_account');
-    persistToken(gsiResult.accessToken, 3600);
+    await waitForAuthStateReady();
+    const currentUser = auth.currentUser;
+    if (!isTokenUsableForAuth(null, currentUser?.uid ?? null, gsiResult.user.email?.trim().toLowerCase() || null, currentUser?.email ?? null)) {
+      persistToken(null);
+      throw makeAuthError(
+        'The selected Google account does not match the active Firebase account. Sign out first or select the same account.',
+        'auth/account-mismatch'
+      );
+    }
+    // requestGsiToken already cached this token with Google's actual expires_in value.
     return gsiResult;
   } catch (gsiErr: any) {
     const isCancelled =
@@ -313,34 +368,62 @@ export const signInWithGsi = async (): Promise<{
   }
 };
 
-export const googleSignOut = async (): Promise<void> => {
+export const googleSignOut = async (): Promise<boolean> => {
   const token = cachedAccessToken;
   persistToken(null);
+  let cleanupSucceeded = true;
+
   try {
     await signOut(auth);
   } catch (err) {
+    cleanupSucceeded = false;
     console.warn('Firebase signOut error:', err);
   }
 
   if (token) {
     try {
-      await fetch('https://oauth2.googleapis.com/revoke', {
+      const response = await fetch('https://oauth2.googleapis.com/revoke', {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({ token }).toString(),
       });
-    } catch {
-      // Ignore revocation network failures
+      if (!response.ok) {
+        cleanupSucceeded = false;
+        console.warn('Google OAuth token revocation failed:', response.status, response.statusText);
+      }
+    } catch (err) {
+      cleanupSucceeded = false;
+      console.warn('Google OAuth token revocation request failed:', err);
     }
   }
+
+  return cleanupSucceeded;
 };
 
 export const getAccessToken = async (): Promise<string | null> => {
+  if (!cachedAccessToken) return null;
+  if (isTokenExpired()) {
+    persistToken(null);
+    return null;
+  }
+  await waitForAuthStateReady();
+  const currentUser = auth.currentUser;
+  if (!isTokenUsableForAuth(
+    cachedTokenUid,
+    currentUser?.uid ?? null,
+    cachedTokenEmail,
+    currentUser?.email ?? null
+  )) {
+    // Do not retain a token known to belong to a different active Firebase account.
+    // A null currentUser can also mean initial auth hydration is still in progress.
+    if (currentUser) persistToken(null);
+    return null;
+  }
   return cachedAccessToken;
 };
 
-export const setCachedAccessToken = (token: string | null, expiresInSeconds?: number) => {
-  persistToken(token, expiresInSeconds);
+export const setCachedAccessToken = (token: string | null, expiresInSeconds?: number, userUid?: string, userEmail?: string) => {
+  persistToken(token, expiresInSeconds, userUid, userEmail);
 };
 
 /**
@@ -352,7 +435,22 @@ export const ensureValidToken = async (
   interactive = false
 ): Promise<string | null> => {
   if (cachedAccessToken && !isTokenExpired()) {
-    return cachedAccessToken;
+    await waitForAuthStateReady();
+    const currentUser = auth.currentUser;
+    if (isTokenUsableForAuth(
+      cachedTokenUid,
+      currentUser?.uid ?? null,
+      cachedTokenEmail,
+      currentUser?.email ?? null
+    )) {
+      return cachedAccessToken;
+    }
+    // Keep a UID-bound token during initial auth hydration, but clear it as soon
+    // as an active Firebase user proves that the cached token belongs elsewhere.
+    if (currentUser) persistToken(null);
+    else return null;
+  } else if (cachedAccessToken) {
+    persistToken(null);
   }
   if (!interactive) {
     return null;
@@ -367,6 +465,11 @@ export const ensureValidToken = async (
   }
   try {
     const res = await requestGsiToken(cid, '');
+    const currentUser = auth.currentUser;
+    if (!isTokenUsableForAuth(cachedTokenUid, currentUser?.uid ?? null, cachedTokenEmail, currentUser?.email ?? null)) {
+      persistToken(null);
+      return null;
+    }
     return res.accessToken;
   } catch {
     return null;

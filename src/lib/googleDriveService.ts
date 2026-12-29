@@ -482,22 +482,45 @@ export async function listSharedDrives(
   if (!accessToken) return [];
 
   try {
-    const url =
-      'https://www.googleapis.com/drive/v3/drives?pageSize=50&fields=drives(id,name)';
-    const response = await fetchWithBackoff(
-      url,
-      {
-        headers: { Authorization: 'Bearer ' + accessToken },
-      },
-      { maxRetries: 2, label: 'listSharedDrives' }
-    );
+    const drives: SharedDriveInfo[] = [];
+    let pageToken: string | undefined;
+    const seenPageTokens = new Set<string>();
 
-    if (!response.ok) return [];
-    const data = await response.json();
-    return (data.drives || []).map((d: any) => ({
-      id: d.id,
-      name: d.name || 'Shared Drive',
-    }));
+    do {
+      const params = new URLSearchParams({
+        pageSize: '100',
+        fields: 'nextPageToken,drives(id,name)',
+      });
+      if (pageToken) params.set('pageToken', pageToken);
+
+      const response = await fetchWithBackoff(
+        `https://www.googleapis.com/drive/v3/drives?${params.toString()}`,
+        {
+          headers: { Authorization: 'Bearer ' + accessToken },
+        },
+        { maxRetries: 2, label: 'listSharedDrives' }
+      );
+
+      if (!response.ok) {
+        throw new Error(`Shared Drive listing failed (${response.status}): ${response.statusText}`);
+      }
+
+      const data = await response.json();
+      drives.push(...(data.drives || []).map((drive: any) => ({
+        id: drive.id,
+        name: drive.name || 'Shared Drive',
+      })));
+
+      pageToken = typeof data.nextPageToken === 'string' && data.nextPageToken
+        ? data.nextPageToken
+        : undefined;
+      if (pageToken && seenPageTokens.has(pageToken)) {
+        throw new Error('Google Drive returned a repeated Shared Drive page token.');
+      }
+      if (pageToken) seenPageTokens.add(pageToken);
+    } while (pageToken);
+
+    return drives;
   } catch (err) {
     console.warn('Failed to fetch shared drives:', err);
     return [];
@@ -525,8 +548,6 @@ export async function uploadFileToDrive(
   const delimiter = '\r\n--' + boundary + '\r\n';
   const closeDelim = '\r\n--' + boundary + '--';
 
-  const fileData = await file.arrayBuffer();
-
   const metadataPart =
     delimiter +
     'Content-Type: application/json; charset=UTF-8\r\n\r\n' +
@@ -538,13 +559,12 @@ export async function uploadFileToDrive(
 
   const enc = new TextEncoder();
   const part1 = enc.encode(metadataPart + mediaPartHeader);
-  const part2 = new Uint8Array(fileData);
   const part3 = enc.encode(closeDelim);
 
-  const fullBody = new Uint8Array(part1.length + part2.length + part3.length);
-  fullBody.set(part1, 0);
-  fullBody.set(part2, part1.length);
-  fullBody.set(part3, part1.length + part2.length);
+  // Keep the original File as a Blob part instead of copying the entire file into RAM.
+  const fullBody = new Blob([part1, file, part3], {
+    type: `multipart/related; boundary=${boundary}`,
+  });
 
   const res = await fetchWithBackoff(
     'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true&fields=id,name,mimeType,size,md5Checksum,modifiedTime,createdTime,webViewLink,thumbnailLink,iconLink,parents',

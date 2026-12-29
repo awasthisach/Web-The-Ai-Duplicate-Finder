@@ -2,9 +2,9 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { fetchWithBackoff, isRateLimitStatus } from '../rateLimit';
 
 describe('isRateLimitStatus', () => {
-  it('detects 429 and 403', () => {
+  it('classifies only 429 as a definite rate-limit status', () => {
     expect(isRateLimitStatus(429)).toBe(true);
-    expect(isRateLimitStatus(403)).toBe(true);
+    expect(isRateLimitStatus(403)).toBe(false);
     expect(isRateLimitStatus(401)).toBe(false);
     expect(isRateLimitStatus(200)).toBe(false);
   });
@@ -61,4 +61,38 @@ describe('fetchWithBackoff', () => {
     expect(res.status).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
+
+  it('does not retry network failures for non-idempotent POST requests', async () => {
+    const fetchMock = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(
+      fetchWithBackoff('https://example.com', { method: 'POST', body: 'create' }, { maxRetries: 3, baseMs: 10 })
+    ).rejects.toThrow('Failed to fetch');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not retry a non-rate-limit 403 response', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ error: { errors: [{ reason: 'insufficientPermissions' }] } }), {
+        status: 403,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const res = await fetchWithBackoff('https://example.com', undefined, { maxRetries: 2, baseMs: 10 });
+    expect(res.status).toBe(403);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+
+  it('does not retry a POST Request object when init is omitted', async () => {
+    const fetchMock = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'));
+    vi.stubGlobal('fetch', fetchMock);
+    const request = new Request('https://example.com', { method: 'POST', body: 'create' });
+    await expect(
+      fetchWithBackoff(request, undefined, { maxRetries: 3, baseMs: 10 })
+    ).rejects.toThrow('Failed to fetch');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
 });

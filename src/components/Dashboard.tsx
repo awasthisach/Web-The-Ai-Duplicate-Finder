@@ -9,6 +9,7 @@ import { runSemanticSearch } from '../lib/searchEngine';
 import { DriveFileTypeFilter, DriveCorpus, SharedDriveInfo, mapMimeTypeToCategory } from '../lib/googleDriveService';
 import { FileTypeSelector } from './FileTypeSelector';
 import { MoveToFolderModal } from './MoveToFolderModal';
+import { createUniqueId } from '../lib/uniqueId';
 
 interface DashboardProps {
   files: DriveFile[];
@@ -22,6 +23,7 @@ interface DashboardProps {
   onSelectTab: (tab: AppTab) => void;
   onSelectPreviewFile: (file: DriveFile) => void;
   isGoogleConnected?: boolean;
+  isDemoDrive?: boolean;
   isGoogleLoading?: boolean;
   googleUserEmail?: string;
   onConnectGoogleDrive?: () => void;
@@ -43,7 +45,7 @@ interface DashboardProps {
 export const Dashboard: React.FC<DashboardProps> = ({
   files, folders, onUploadFile, onUploadToDrive,
   onMoveFilesToFolder, onCreateFolder, onToggleStar, onToggleOffline,
-  onSelectPreviewFile, isGoogleConnected = false, isGoogleLoading = false,
+  onSelectPreviewFile, isGoogleConnected = false, isDemoDrive = false, isGoogleLoading = false,
   googleUserEmail = '', onConnectGoogleDrive, onConnectDemoDrive, onSyncGoogleDrive,
   driveFileTypeFilter = 'all', onDriveFileTypeChange, driveTruncated = false,
   syncCap = 5000,
@@ -131,7 +133,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
     const cat: FileCategory = mapMimeTypeToCategory(uploaded.type || '', uploaded.name);
     onUploadFile({
-      id: 'file-' + Date.now(),
+      id: createUniqueId('file'),
       name: uploaded.name,
       mimeType: uploaded.type || 'application/octet-stream',
       size: uploaded.size || 0,
@@ -223,6 +225,11 @@ export const Dashboard: React.FC<DashboardProps> = ({
               </button>
             )}
           </div>
+        </div>
+      ) : isDemoDrive ? (
+        <div role="status" className="rounded-2xl p-4 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 flex flex-col gap-1">
+          <span className="text-sm font-bold text-amber-900 dark:text-amber-200">Demo Workspace · Local only</span>
+          <p className="text-[11px] text-amber-800 dark:text-amber-300">Sample files are shown for demonstration. Uploads and folders stay in this browser; no Google Drive account is connected.</p>
         </div>
       ) : (
         <div className="rounded-2xl p-4 bg-gradient-to-r from-blue-50/70 to-zinc-50 dark:from-blue-950/20 dark:to-zinc-900 border border-blue-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -324,14 +331,20 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
         {visibleFiles.map(file => (
-          <div key={file.id} className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-3 hover:border-blue-400 transition cursor-pointer"
-            onClick={() => onSelectPreviewFile(file)}>
+          <article key={file.id} className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-3 hover:border-blue-400 transition">
             <div className="flex items-start gap-2">
-              <button type="button" onClick={e => { e.stopPropagation(); toggleSelect(file.id); }} className="mt-0.5" aria-label={`Select ${file.name}`}>
+              <button type="button" onClick={() => toggleSelect(file.id)} className="mt-0.5" aria-label={`Select ${file.name}`}>
                 {selectedFileIds.has(file.id) ? <CheckSquare className="w-4 h-4 text-blue-600" /> : <Square className="w-4 h-4 text-zinc-400" />}
               </button>
               <div className="min-w-0 flex-1">
-                <div className="text-sm font-semibold truncate">{file.name}</div>
+                <button
+                  type="button"
+                  className="text-sm font-semibold truncate text-left hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500"
+                  aria-label={`Preview ${file.name}`}
+                  onClick={() => onSelectPreviewFile(file)}
+                >
+                  {file.name}
+                </button>
                 <div className="text-[11px] text-zinc-500 mt-0.5">
                   {formatBytes(file.size)} • {file.category} • {formatDate(file.modifiedTime)}
                 </div>
@@ -372,7 +385,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 </button>
               </div>
             </div>
-          </div>
+          </article>
         ))}
       </div>
 

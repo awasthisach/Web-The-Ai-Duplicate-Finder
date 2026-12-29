@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { searchFilesByKeyword } from '../searchEngine';
-import { mapMimeTypeToCategory, fetchGoogleDriveData } from '../googleDriveService';
+import { mapMimeTypeToCategory, fetchGoogleDriveData, listSharedDrives } from '../googleDriveService';
 import { DriveFile } from '../../types';
 
 describe('searchFilesByKeyword', () => {
@@ -74,6 +74,22 @@ describe('searchFilesByKeyword', () => {
     expect(results).toHaveLength(1);
     expect(results[0].id).toBe('3');
   });
+
+  it('does not match short English concepts inside unrelated words', () => {
+    const paidFile = {
+      ...sampleFiles[0], id: 'paid', name: 'Paid invoice.pdf', tags: [],
+      description: 'Payment record', semanticSummary: 'Payment record', category: 'document' as const,
+    };
+    expect(searchFilesByKeyword([paidFile], 'ai')).toHaveLength(0);
+  });
+
+  it('does not match short Hindi concepts inside unrelated words', () => {
+    const policyFile = {
+      ...sampleFiles[0], id: 'policy', name: 'Sarkar policy.pdf', tags: [],
+      description: 'सरकार की नीति', semanticSummary: 'सरकार की नीति', category: 'document' as const,
+    };
+    expect(searchFilesByKeyword([policyFile], 'कर')).toHaveLength(0);
+  });
 });
 
 describe('mapMimeTypeToCategory', () => {
@@ -126,6 +142,29 @@ describe('fetchGoogleDriveData', () => {
     expect(files[0].isGoogleDriveItem).toBe(true);
     expect(isTruncated).toBe(false);
 
+    vi.unstubAllGlobals();
+  });
+});
+
+
+describe('listSharedDrives', () => {
+  it('loads all pages of Shared Drives', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        drives: [{ id: 'drive-1', name: 'First' }],
+        nextPageToken: 'page-2',
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        drives: [{ id: 'drive-2', name: 'Second' }],
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(listSharedDrives('mock-token')).resolves.toEqual([
+      { id: 'drive-1', name: 'First' },
+      { id: 'drive-2', name: 'Second' },
+    ]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(String(fetchMock.mock.calls[1][0])).toContain('pageToken=page-2');
     vi.unstubAllGlobals();
   });
 });
