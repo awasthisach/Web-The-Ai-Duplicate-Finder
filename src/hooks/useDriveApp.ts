@@ -290,10 +290,12 @@ export function useDriveApp() {
             corpus: corpusToFetch,
             driveId: sharedId || undefined,
             maxFiles: SYNC_MAX_FILES,
+            signal: controller.signal,
           }),
           fetchGoogleDriveFolders(token, {
             corpus: corpusToFetch,
             driveId: sharedId || undefined,
+            signal: controller.signal,
           }).catch(err => {
             console.warn('Folder sync warning:', err);
             return null;
