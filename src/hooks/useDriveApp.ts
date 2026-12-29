@@ -9,6 +9,8 @@ import {
   initAuth,
   ensureValidToken,
   getAccessToken,
+  setCachedAccessToken,
+  isAuthExpiredError,
 } from '../lib/firebaseAuth';
 import {
   fetchGoogleDriveData,
@@ -331,16 +333,21 @@ export function useDriveApp() {
       } catch (err: any) {
         console.warn('Sync failed:', err);
         const msg = err?.message || 'Failed to sync Google Drive files';
-        setSyncStats(prev => ({ ...prev, status: 'Sync error' }));
-        showDriveToast(`Sync failed: ${msg}`);
-        if (
-          msg.includes('401') ||
-          msg.toLowerCase().includes('invalid') ||
-          msg.toLowerCase().includes('unauthorized') ||
-          msg.includes('origin_mismatch')
-        ) {
+        if (isAuthExpiredError(msg) || msg.includes('origin_mismatch')) {
+          if (isAuthExpiredError(msg)) {
+            setCachedAccessToken(null);
+            setGoogleAccessToken(null);
+            setIsGoogleConnected(false);
+            setSyncStats(prev => ({ ...prev, status: 'Auth expired' }));
+          } else {
+            setSyncStats(prev => ({ ...prev, status: 'Sync error' }));
+          }
+          showDriveToast(`Sync failed: ${msg}`);
           setAuthErrorMessage(msg);
           setAuthErrorModalOpen(true);
+        } else {
+          setSyncStats(prev => ({ ...prev, status: 'Sync error' }));
+          showDriveToast(`Sync failed: ${msg}`);
         }
       } finally {
         setIsGoogleLoading(false);
@@ -635,6 +642,8 @@ export function useDriveApp() {
       let pendingRetainedCount = 0;
       let logWarningCount = 0;
 
+      let authExpiredMsg: string | null = null;
+
       for (const file of driveTargets) {
         try {
           const fromParents = Array.isArray(file.parents) ? [...file.parents] : [];
@@ -654,6 +663,19 @@ export function useDriveApp() {
           }
         } catch (err: any) {
           console.warn(`Move failed for ${file.name}:`, err);
+          if (err?.status === 401 || isAuthExpiredError(err?.message)) {
+            const expiredMsg: string =
+              err?.message || 'Google Drive session expired (401). Please sign in again.';
+            authExpiredMsg = expiredMsg;
+            setCachedAccessToken(null);
+            setGoogleAccessToken(null);
+            setIsGoogleConnected(false);
+            setSyncStats(prev => ({ ...prev, status: 'Auth expired' }));
+            setAuthErrorMessage(expiredMsg);
+            setAuthErrorModalOpen(true);
+            failCount++;
+            break;
+          }
           if (err?.walBlocked) {
             walBlockedCount++;
           } else {
@@ -720,7 +742,11 @@ export function useDriveApp() {
       if (walBlockedCount > 0) {
         parts.push(`${walBlockedCount} blocked locally (Undo log write failed before contacting Drive)`);
       }
-      if (failCount > 0) parts.push(`${failCount} failed`);
+      if (authExpiredMsg) {
+        parts.push('session expired (401) — please reconnect via Direct Google Identity (GIS)');
+      } else if (failCount > 0) {
+        parts.push(`${failCount} failed`);
+      }
       if (pendingRetainedCount > 0) {
         parts.push(`${pendingRetainedCount} pending WAL entry(ies) kept for Undo reconciliation`);
       }
@@ -909,6 +935,16 @@ export function useDriveApp() {
         }
       }
       setStuckUndoEntries(nextStuck);
+
+      const authFailure = result.failed.find(f => isAuthExpiredError(f.error));
+      if (authFailure) {
+        setCachedAccessToken(null);
+        setGoogleAccessToken(null);
+        setIsGoogleConnected(false);
+        setSyncStats(prev => ({ ...prev, status: 'Auth expired' }));
+        setAuthErrorMessage(authFailure.error);
+        setAuthErrorModalOpen(true);
+      }
 
       const parts: string[] = [];
       const undoneCount = result.undone.length + result.skippedLocal.length;
@@ -1103,9 +1139,19 @@ export function useDriveApp() {
           } else {
             failed++;
           }
-        } catch (err) {
+        } catch (err: any) {
           console.warn(`SHA-256 verify failed for ${file.name}:`, err);
           failed++;
+          if (isAuthExpiredError(err?.message)) {
+            const expiredMsg = err?.message || 'Google Drive session expired (401). Please sign in again.';
+            setCachedAccessToken(null);
+            setGoogleAccessToken(null);
+            setIsGoogleConnected(false);
+            setSyncStats(prev => ({ ...prev, status: 'Auth expired' }));
+            setAuthErrorMessage(expiredMsg);
+            setAuthErrorModalOpen(true);
+            break;
+          }
         }
       }
 

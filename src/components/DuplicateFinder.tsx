@@ -391,10 +391,30 @@ export const DuplicateFinder: React.FC<DuplicateFinderProps> = ({
     setSelectedDuplicates(new Set(result.selectedIds));
     setGuardWarning(null);
     const groupsWithCopies = result.plan.filter(entry => entry.copyIds.length > 0).length;
+
+    const unconfirmedGroups = duplicateGroups.filter(g => !g.confirmed);
+    const nonVerifiableGroups = unconfirmedGroups.filter(g =>
+      g.files.every(
+        f =>
+          f.mimeType === 'application/vnd.google-apps.shortcut' ||
+          f.mimeType.startsWith('application/vnd.google-apps.')
+      )
+    ).length;
+    const verifiableCandidateGroups = unconfirmedGroups.length - nonVerifiableGroups;
+
+    const lockNotes: string[] = [];
+    if (verifiableCandidateGroups > 0) {
+      lockNotes.push(`${verifiableCandidateGroups} binary candidate group(s) remain locked until Verify SHA-256 matches.`);
+    }
+    if (nonVerifiableGroups > 0) {
+      lockNotes.push(`${nonVerifiableGroups} Workspace/shortcut group(s) cannot be checksum-verified and remain locked.`);
+    }
+    const suffix = lockNotes.length > 0 ? ` ${lockNotes.join(' ')}` : '';
+
     setAutoSelectSummary(
       result.selectedIds.length > 0
-        ? `Auto-selected ${result.selectedIds.length} verified copy(ies) across ${groupsWithCopies} group(s). Unconfirmed candidates remain locked until Verify SHA-256 succeeds.`
-        : 'No checksum-verified duplicate copies to select. Verify candidate groups with SHA-256 first to unlock Move.'
+        ? `Auto-selected ${result.selectedIds.length} verified copy(ies) across ${groupsWithCopies} group(s).${suffix}`
+        : `No checksum-verified duplicate copies to select.${suffix || ' All duplicate groups are already resolved.'}`
     );
   };
 
@@ -1244,6 +1264,9 @@ export const DuplicateFinder: React.FC<DuplicateFinderProps> = ({
                 </option>
               ))}
             </select>
+            <p className="text-[11px] text-zinc-500">
+              Choose a destination folder above (defaults to {rootLabel} if unchanged).
+            </p>
           </div>
 
           {isTargetSameAsKeepFolder && (

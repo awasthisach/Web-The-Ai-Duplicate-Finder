@@ -59,6 +59,24 @@ function persistToken(token: string | null, expiresInSeconds?: number, userUid?:
     : 0;
 }
 
+/**
+ * Returns true when an error message indicates an expired, revoked, or invalid
+ * Google OAuth 2 access token (HTTP 401 / unauthenticated).
+ */
+export function isAuthExpiredError(message: string | undefined | null): boolean {
+  if (!message) return false;
+  const lower = message.toLowerCase();
+  return (
+    lower.includes('401') ||
+    lower.includes('invalid authentication credentials') ||
+    lower.includes('expected oauth 2 access token') ||
+    lower.includes('unauthenticated') ||
+    lower.includes('unauthorized') ||
+    lower.includes('session expired') ||
+    lower.includes('sign in expired')
+  );
+}
+
 export function isTokenBoundToUser(tokenUid: string | null, userUid: string): boolean {
   return tokenUid !== null && tokenUid === userUid;
 }

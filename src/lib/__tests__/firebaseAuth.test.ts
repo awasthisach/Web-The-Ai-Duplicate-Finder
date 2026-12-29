@@ -10,6 +10,7 @@ import {
   setCachedAccessToken,
   isTokenBoundToUser,
   isTokenUsableForAuth,
+  isAuthExpiredError,
 } from '../firebaseAuth';
 
 describe('firebaseAuth popup handling', () => {
@@ -312,5 +313,19 @@ describe('firebaseAuth popup handling', () => {
       'https://oauth2.googleapis.com/revoke',
       expect.objectContaining({ method: 'POST' })
     );
+  });
+
+  it('detects Google 401 / invalid OAuth credential errors without false positives', () => {
+    expect(
+      isAuthExpiredError(
+        'Request had invalid authentication credentials. Expected OAuth 2 access token, login cookie or other valid authentication credential.'
+      )
+    ).toBe(true);
+    expect(isAuthExpiredError('Google Drive API error (401): Unauthorized')).toBe(true);
+    expect(isAuthExpiredError('Sign in expired')).toBe(true);
+    expect(isAuthExpiredError('Invalid parameter value')).toBe(false);
+    expect(isAuthExpiredError('Forbidden (403): Insufficient permissions')).toBe(false);
+    expect(isAuthExpiredError('Internal Server Error (500)')).toBe(false);
+    expect(isAuthExpiredError(null)).toBe(false);
   });
 });

@@ -1,5 +1,6 @@
 import React from 'react';
 import { AlertCircle, Cloud, Sparkles, ExternalLink, X, RefreshCw, ShieldAlert } from 'lucide-react';
+import { isAuthExpiredError } from '../lib/firebaseAuth';
 
 interface AuthErrorModalProps {
   isOpen: boolean;
@@ -23,6 +24,7 @@ export const AuthErrorModal: React.FC<AuthErrorModalProps> = ({
   if (!isOpen) return null;
 
   const lowerMsg = errorMessage.toLowerCase();
+  const isTokenExpired = isAuthExpiredError(errorMessage);
   const isUnauthorizedDomain =
     lowerMsg.includes('unauthorized-domain') ||
     lowerMsg.includes('origin') ||
@@ -45,7 +47,7 @@ export const AuthErrorModal: React.FC<AuthErrorModalProps> = ({
     >
       <div
         id="auth-error-modal-card"
-        className="w-full max-w-lg rounded-3xl bg-zinc-900 border border-zinc-700/80 shadow-2xl p-6 sm:p-7 text-zinc-100 space-y-5 animate-in zoom-in-95 duration-200"
+        className="w-full max-w-lg rounded-3xl bg-zinc-900 border border-zinc-700/80 shadow-2xl p-5 sm:p-7 text-zinc-100 space-y-4 sm:space-y-5 max-h-[90vh] overflow-y-auto animate-in zoom-in-95 duration-200"
         onClick={e => e.stopPropagation()}
       >
         {/* Header */}
@@ -66,6 +68,7 @@ export const AuthErrorModal: React.FC<AuthErrorModalProps> = ({
           <button
             type="button"
             onClick={onClose}
+            aria-label="Close"
             className="p-2 rounded-xl text-zinc-400 hover:text-white hover:bg-zinc-800 transition cursor-pointer"
           >
             <X className="w-5 h-5" />
@@ -78,14 +81,24 @@ export const AuthErrorModal: React.FC<AuthErrorModalProps> = ({
             <AlertCircle className="w-4 h-4 shrink-0" />
             <span>ब्राउज़र/क्लाउड रिस्पॉन्स:</span>
           </div>
-          <p className="text-zinc-300 font-mono text-[11px] break-all leading-relaxed">
+          <p className="text-zinc-300 font-mono text-[11px] break-words leading-relaxed">
             {errorMessage || 'Unable to complete Google OAuth authentication'}
           </p>
         </div>
 
         {/* Hindi & English Guidance based on error */}
         <div className="text-xs text-zinc-300 space-y-2.5 leading-relaxed bg-blue-950/30 border border-blue-900/40 p-4 rounded-2xl">
-          {isUnauthorizedDomain ? (
+          {isTokenExpired ? (
+            <>
+              <p className="font-semibold text-blue-300">
+                Google Drive सत्र समाप्त हो गया (Session Expired / 401):
+              </p>
+              <p className="text-zinc-300">
+                आपका OAuth access token पुराना या अमान्य हो गया है, इसलिए पुराना token साफ़ कर दिया गया है। अपनी असली Drive फ़ाइलें Sync और Move करने के लिए नीचे{' '}
+                <span className="text-white font-semibold">Direct Google Identity (GIS) से साइन इन करें</span> बटन दबाएँ।
+              </p>
+            </>
+          ) : isUnauthorizedDomain ? (
             <>
               <p className="font-semibold text-blue-300">
                 डोमेन ऑथराइजेशन की आवश्यकता (Domain Authorization):
@@ -115,6 +128,22 @@ export const AuthErrorModal: React.FC<AuthErrorModalProps> = ({
 
         {/* Primary Action Buttons */}
         <div className="space-y-2.5 pt-1">
+          {/* When token expired, promote GIS sign-in as the primary action */}
+          {isTokenExpired && onRetryWithGsi && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onRetryWithGsi();
+              }}
+              disabled={isLoading}
+              className="w-full flex items-center justify-center gap-2.5 px-5 py-3.5 rounded-2xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-bold text-xs sm:text-sm shadow-lg shadow-blue-600/25 transition cursor-pointer disabled:opacity-60"
+            >
+              <Cloud className="w-4 h-4 shrink-0" />
+              <span>Direct Google Identity (GIS) से साइन इन करें</span>
+            </button>
+          )}
+
           {/* Open in New Tab when popup is blocked (safe anchor, no window.open) */}
           {isPopupBlocked && currentUrl && (
             <a
@@ -135,14 +164,18 @@ export const AuthErrorModal: React.FC<AuthErrorModalProps> = ({
               onConnectDemoDrive();
               onClose();
             }}
-            className="w-full flex items-center justify-center gap-2.5 px-5 py-3.5 rounded-2xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-bold text-xs sm:text-sm shadow-lg shadow-blue-600/25 transition cursor-pointer"
+            className={`w-full flex items-center justify-center gap-2.5 px-5 py-3 rounded-2xl font-bold text-xs sm:text-sm transition cursor-pointer ${
+              isTokenExpired
+                ? 'bg-zinc-800 hover:bg-zinc-700 text-zinc-200 border border-zinc-700'
+                : 'py-3.5 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white shadow-lg shadow-blue-600/25'
+            }`}
           >
             <Sparkles className="w-4 h-4 text-amber-300 shrink-0" />
             <span>डेमो गूगल ड्राइव से कनेक्ट करें (Instant Demo Drive)</span>
           </button>
 
-          {/* Direct GIS Sign-In button preserving user click gesture */}
-          {onRetryWithGsi && (
+          {/* Direct GIS Sign-In button preserving user click gesture (secondary when not expired) */}
+          {!isTokenExpired && onRetryWithGsi && (
             <button
               type="button"
               onClick={onRetryWithGsi}

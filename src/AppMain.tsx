@@ -171,13 +171,13 @@ export default function App() {
       {/* Navigation Tabs */}
       <nav className="border-b border-zinc-200 dark:border-zinc-800 bg-white/60 dark:bg-zinc-900/60 backdrop-blur px-4">
         <div className="max-w-5xl mx-auto flex items-center justify-between">
-          <div className="flex gap-1 py-2 overflow-x-auto text-xs font-semibold scrollbar-none">
+          <div className="flex gap-1 py-2 overflow-x-auto text-[11px] sm:text-xs font-semibold scrollbar-none">
             {(['dashboard', 'search', 'duplicates', 'vault', 'storage_scanner', 'offline'] as const).map(id => (
               <button
                 key={id}
                 type="button"
                 onClick={() => setActiveTab(id)}
-                className={`px-3 py-1.5 rounded-lg whitespace-nowrap transition cursor-pointer ${
+                className={`shrink-0 px-2.5 sm:px-3 py-1.5 rounded-lg whitespace-nowrap transition cursor-pointer ${
                   activeTab === id
                     ? 'bg-blue-600 text-white shadow-xs'
                     : 'bg-transparent text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800'
