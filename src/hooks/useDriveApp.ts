@@ -42,6 +42,7 @@ import {
   saveAppState,
   addMoveLogEntries,
   getLastMoveBatch,
+  getMoveLogEntries,
   hasMoveLogEntries,
   removeMoveLogEntries,
 } from '../lib/appDb';
@@ -249,9 +250,18 @@ export function useDriveApp() {
 
   useEffect(() => {
     let active = true;
-    hasMoveLogEntries()
-      .then(has => {
-        if (active) setCanUndoMove(has);
+    Promise.all([hasMoveLogEntries(), getMoveLogEntries()])
+      .then(([has, entries]) => {
+        if (!active) return;
+        setCanUndoMove(has);
+        const pending = entries.filter(e => e.status === 'pending' || e.status === 'cleanup_pending');
+        if (pending.length > 0) {
+          showDriveToast(
+            pending.some(e => e.status === 'cleanup_pending')
+              ? 'A previous Drive move was completed but its local Undo log needs recovery. Review Undo before making another move.'
+              : 'A previous Drive move may have been interrupted. Review Undo to reconcile it safely.'
+          );
+        }
       })
       .catch(() => {
         if (active) setCanUndoMove(false);
@@ -259,7 +269,7 @@ export function useDriveApp() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [showDriveToast]);
 
   // Sync Google Drive files (including real md5Checksum) and folders
   const handleSyncGoogleDrive = useCallback(
