@@ -281,7 +281,12 @@ describe('moveDriveFileWithLog (write-ahead moveLog)', () => {
 
   it('fails closed without calling Drive PATCH when pre-move WAL write fails', async () => {
     vi.spyOn(appDb, 'addMoveLogEntries').mockRejectedValueOnce(new Error('QuotaExceededError'));
-    const fetchMock = vi.fn();
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ id: 'f1', parents: ['src-1'], modifiedTime: '2026-12-01T00:00:00Z' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
     vi.stubGlobal('fetch', fetchMock);
 
     await expect(
@@ -294,17 +299,27 @@ describe('moveDriveFileWithLog (write-ahead moveLog)', () => {
       })
     ).rejects.toThrow('QuotaExceededError');
 
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalledWith(
+      expect.stringContaining('/drive/v3/files/f1?'),
+      expect.objectContaining({ method: 'PATCH' })
+    );
   });
 
   it('retains pending entry and returns logWarning when remote Move succeeds but IndexedDB commit fails', async () => {
     vi.spyOn(appDb, 'updateMoveLogEntry').mockRejectedValueOnce(new Error('IDB commit error'));
-    const fetchMock = vi.fn().mockResolvedValue(
-      new Response(JSON.stringify({ id: 'f-wal', parents: ['dest-1'] }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      })
-    );
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ id: 'f-wal', parents: ['src-1'], modifiedTime: '2026-12-01T00:00:00Z' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ id: 'f-wal', parents: ['dest-1'] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      );
     vi.stubGlobal('fetch', fetchMock);
 
     const moved = await moveDriveFileWithLog('tok', {
@@ -545,8 +560,16 @@ describe('undoLastMove (drift guard, crash recovery, cleanup isolation & locking
 
   it('deletes pending WAL entry on definite 403 rejection, but retains pending entry on ambiguous 503/network error', async () => {
     const fetchMock = vi.fn()
+      // First move: live metadata preflight succeeds, then Drive rejects the PATCH.
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ id: 'f-403', parents: ['orig-1'], modifiedTime: '2026-12-01T00:00:00Z' }), { status: 200 })
+      )
       .mockResolvedValueOnce(
         new Response(JSON.stringify({ error: { message: 'Forbidden' } }), { status: 403 })
+      )
+      // Second move: live metadata preflight succeeds, then Drive returns an ambiguous 503.
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ id: 'f-503', parents: ['orig-1'], modifiedTime: '2026-12-01T00:00:00Z' }), { status: 200 })
       )
       .mockResolvedValueOnce(
         new Response(JSON.stringify({ error: { message: 'Service Unavailable' } }), { status: 503 })

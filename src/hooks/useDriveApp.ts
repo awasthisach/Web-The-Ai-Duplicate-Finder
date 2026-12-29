@@ -19,6 +19,8 @@ import {
   createGoogleDriveFolder,
   moveDriveFileToFolder,
   moveDriveFileWithLog,
+  moveDriveFilesWithLog,
+  getDriveFileMetadata,
   undoLastMove,
   runWithUndoLock,
   dismissMoveLogEntriesLocked,
@@ -35,9 +37,12 @@ import { computeSha256Hex } from '../lib/vaultCrypto';
 import { getOfflineBlob, saveOfflineBlob, removeOfflineBlob, removeOfflineBlobs } from '../lib/offlineCache';
 import {
   loadAppState,
+  loadAppStateWithRevision,
+  saveAppStateIfRevision,
   saveAppState,
   addMoveLogEntries,
   getLastMoveBatch,
+  getMoveLogEntries,
   hasMoveLogEntries,
   removeMoveLogEntries,
 } from '../lib/appDb';
@@ -79,9 +84,11 @@ export function readSavedDriveCorpus(): { corpus: DriveCorpus; sharedDriveId: st
 export function useDriveApp() {
   const [files, setFiles] = useState<DriveFile[]>(INITIAL_DEMO_FILES);
   const [folders, setFolders] = useState<FolderItem[]>(INITIAL_FOLDERS);
+  useEffect(()=>{filesRef.current=files},[files]);
   const [vaultFiles, setVaultFiles] = useState<VaultFile[]>([]);
   const vaultFilesRef = useRef<VaultFile[]>([]);
   const vaultMutationQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const syncGenerationRef=useRef(0); const syncAbortRef=useRef<AbortController|null>(null); const mountedRef=useRef(true); const filesRef=useRef<DriveFile[]>(INITIAL_DEMO_FILES); const offlineAbortControllersRef=useRef(new Map<string,AbortController>()); const vaultRevisionRef=useRef(0); const filesRevisionRef=useRef(0);
   const [dbHydrated, setDbHydrated] = useState<boolean>(false);
   const [vaultHydrated, setVaultHydrated] = useState<boolean>(false);
   const [vaultHydrationFailed, setVaultHydrationFailed] = useState<boolean>(false);
@@ -144,25 +151,23 @@ export function useDriveApp() {
     }, 4500);
   }, []);
 
-  useEffect(() => {
-    return () => {
-      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    };
-  }, []);
+  useEffect(()=>()=>{mountedRef.current=false;syncGenerationRef.current+=1;syncAbortRef.current?.abort();for(const c of offlineAbortControllersRef.current.values())c.abort();offlineAbortControllersRef.current.clear();if(toastTimerRef.current)clearTimeout(toastTimerRef.current)},[]);
 
   // Hydrate persisted state from IndexedDB (with one-time legacy localStorage migration)
   useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
-        const [dbFiles, dbFolders, dbVault] = await Promise.all([
-          loadAppState<DriveFile[]>('files'),
+        const [dbFilesState, dbFolders, dbVaultState] = await Promise.all([
+          loadAppStateWithRevision<DriveFile[]>('files'),
           loadAppState<FolderItem[]>('folders'),
-          loadAppState<VaultFile[]>('vault'),
+          loadAppStateWithRevision<VaultFile[]>('vault'),
         ]);
         if (cancelled) return;
+        filesRevisionRef.current = dbFilesState.revision;
+        vaultRevisionRef.current = dbVaultState.revision;
 
-        let filesToHydrate = dbFiles;
+        let filesToHydrate = dbFilesState.value;
         if (!filesToHydrate) {
           let legacy: string | null = null;
           try { legacy = localStorage.getItem(LEGACY_LS_FILES); } catch {}
@@ -194,9 +199,9 @@ export function useDriveApp() {
           }
         }
 
-        if (dbVault) {
-          vaultFilesRef.current = dbVault;
-          setVaultFiles(dbVault);
+        if (dbVaultState.value) {
+          vaultFilesRef.current = dbVaultState.value;
+          setVaultFiles(dbVaultState.value);
         } else {
           let legacy: string | null = null;
           try { legacy = localStorage.getItem(LEGACY_LS_VAULT); } catch {}
@@ -229,13 +234,7 @@ export function useDriveApp() {
   }, [showDriveToast]);
 
   // Persist changes to IndexedDB after initial hydration
-  useEffect(() => {
-    if (!dbHydrated) return;
-    saveAppState('files', files).catch(err => {
-      console.warn('Failed to persist files to IndexedDB:', err);
-      showDriveToast('Warning: could not save file metadata to local storage.');
-    });
-  }, [files, dbHydrated, showDriveToast]);
+  useEffect(()=>{if(!dbHydrated)return;saveAppStateIfRevision('files',files,filesRevisionRef.current).then(r=>{filesRevisionRef.current=r}).catch(err=>{console.warn('Failed to persist files to IndexedDB:',err);showDriveToast('File state changed in another tab. Reload to reconcile the latest state.')})},[files,dbHydrated,showDriveToast]);
 
   useEffect(() => {
     if (!dbHydrated) return;
@@ -251,9 +250,18 @@ export function useDriveApp() {
 
   useEffect(() => {
     let active = true;
-    hasMoveLogEntries()
-      .then(has => {
-        if (active) setCanUndoMove(has);
+    Promise.all([hasMoveLogEntries(), getMoveLogEntries()])
+      .then(([has, entries]) => {
+        if (!active) return;
+        setCanUndoMove(has);
+        const pending = entries.filter(e => e.status === 'pending' || e.status === 'cleanup_pending');
+        if (pending.length > 0) {
+          showDriveToast(
+            pending.some(e => e.status === 'cleanup_pending')
+              ? 'A previous Drive move was completed but its local Undo log needs recovery. Review Undo before making another move.'
+              : 'A previous Drive move may have been interrupted. Review Undo to reconcile it safely.'
+          );
+        }
       })
       .catch(() => {
         if (active) setCanUndoMove(false);
@@ -261,7 +269,7 @@ export function useDriveApp() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [showDriveToast]);
 
   // Sync Google Drive files (including real md5Checksum) and folders
   const handleSyncGoogleDrive = useCallback(
@@ -271,14 +279,14 @@ export function useDriveApp() {
       driveId?: string,
       overrideToken?: string
     ) => {
-      const token =
-        overrideToken || (await ensureValidToken());
-      if (!token) {
+      const generation=++syncGenerationRef.current;syncAbortRef.current?.abort();const controller=new AbortController();syncAbortRef.current=controller;const isCurrent=()=>mountedRef.current&&syncGenerationRef.current===generation&&!controller.signal.aborted;
+      const token=overrideToken||(await ensureValidToken());
+      if(!token||!isCurrent()){
         showDriveToast('Please connect to Google Drive first.');
         return;
       }
 
-      setIsGoogleLoading(true);
+      if(!isCurrent())return;setIsGoogleLoading(true);
       setSyncStats(prev => ({ ...prev, status: 'Syncing...' }));
 
       try {
@@ -292,10 +300,12 @@ export function useDriveApp() {
             corpus: corpusToFetch,
             driveId: sharedId || undefined,
             maxFiles: SYNC_MAX_FILES,
+            signal: controller.signal,
           }),
           fetchGoogleDriveFolders(token, {
             corpus: corpusToFetch,
             driveId: sharedId || undefined,
+            signal: controller.signal,
           }).catch(err => {
             console.warn('Folder sync warning:', err);
             return null;
@@ -304,8 +314,8 @@ export function useDriveApp() {
         ]);
 
         // Purge offline snapshots when their Drive revision changes or disappears.
-        const { staleOfflineIds } = mergeDriveFiles(files, fetchedFiles);
-        if (staleOfflineIds.length > 0) {
+        if(!isCurrent())return;const { staleOfflineIds } = mergeDriveFiles(filesRef.current, fetchedFiles);
+        if (staleOfflineIds.length > 0&&isCurrent()) {
           try {
             await removeOfflineBlobs(staleOfflineIds);
           } catch (cacheError) {
@@ -315,9 +325,9 @@ export function useDriveApp() {
         }
 
         // Drive metadata, offline flags, and local hashes are merged by revision.
-        setFiles(prev => mergeDriveFiles(prev, fetchedFiles).files);
+        if(!isCurrent())return;setFiles(prev=>mergeDriveFiles(prev,fetchedFiles).files);
 
-        if (fetchedFolders !== null) {
+        if(!isCurrent())return;if(fetchedFolders!==null){
           setFolders(fetchedFolders);
         }
         setSharedDrives(drives);
@@ -330,8 +340,7 @@ export function useDriveApp() {
         showDriveToast(
           `Synced ${fetchedFiles.length} file(s)${fetchedFolders ? ` and ${fetchedFolders.length} folder(s)` : ''} from Google Drive.`
         );
-      } catch (err: any) {
-        console.warn('Sync failed:', err);
+      } catch(err:any){if(!isCurrent())return;console.warn('Sync failed:',err);
         const msg = err?.message || 'Failed to sync Google Drive files';
         if (isAuthExpiredError(msg) || msg.includes('origin_mismatch')) {
           if (isAuthExpiredError(msg)) {
@@ -349,11 +358,9 @@ export function useDriveApp() {
           setSyncStats(prev => ({ ...prev, status: 'Sync error' }));
           showDriveToast(`Sync failed: ${msg}`);
         }
-      } finally {
-        setIsGoogleLoading(false);
-      }
+      } finally {if(isCurrent())setIsGoogleLoading(false);}
     },
-    [driveCorpus, driveFileTypeFilter, files, googleAccessToken, sharedDriveId, showDriveToast]
+    [driveCorpus, driveFileTypeFilter, googleAccessToken, sharedDriveId, showDriveToast]
   );
 
   useEffect(() => {
@@ -463,7 +470,7 @@ export function useDriveApp() {
   };
 
   // Sign out
-  const handleGoogleSignOut = async () => {
+  const handleGoogleSignOut = async () => {syncGenerationRef.current+=1;syncAbortRef.current?.abort();
     try {
       const driveFileIds = files.filter(f => f.isGoogleDriveItem || DEMO_FILE_IDS.has(f.id)).map(f => f.id);
       const signOutClean = await googleSignOut();
@@ -500,7 +507,7 @@ export function useDriveApp() {
   };
 
   // Demo Drive (no external URLs, preserves local user uploads)
-  const handleConnectDemoDrive = () => {
+  const handleConnectDemoDrive = () => {syncGenerationRef.current+=1;syncAbortRef.current?.abort();
     if (googleAccessToken || isGoogleConnected) {
       showDriveToast('Sign out of the real Google Drive account before switching to Demo Drive.');
       return;
@@ -644,49 +651,9 @@ export function useDriveApp() {
 
       let authExpiredMsg: string | null = null;
 
-      for (const file of driveTargets) {
-        try {
-          const fromParents = Array.isArray(file.parents) ? [...file.parents] : [];
-          const result = await moveDriveFileWithLog(token, {
-            batchId,
-            fileId: file.id,
-            fileName: file.name,
-            newParentId: resolvedParentId,
-            oldParents: fromParents,
-            timestamp,
-          });
-          updatedParentsMap.set(file.id, result.parents);
-          setCanUndoMove(true);
-          if (result.logWarning) {
-            logWarningCount++;
-            console.warn(`Move log warning for ${file.name}:`, result.logWarning);
-          }
-        } catch (err: any) {
-          console.warn(`Move failed for ${file.name}:`, err);
-          if (err?.status === 401 || isAuthExpiredError(err?.message)) {
-            const expiredMsg: string =
-              err?.message || 'Google Drive session expired (401). Please sign in again.';
-            authExpiredMsg = expiredMsg;
-            setCachedAccessToken(null);
-            setGoogleAccessToken(null);
-            setIsGoogleConnected(false);
-            setSyncStats(prev => ({ ...prev, status: 'Auth expired' }));
-            setAuthErrorMessage(expiredMsg);
-            setAuthErrorModalOpen(true);
-            failCount++;
-            break;
-          }
-          if (err?.walBlocked) {
-            walBlockedCount++;
-          } else {
-            failCount++;
-            if (err?.pendingRetained) {
-              pendingRetainedCount++;
-              setCanUndoMove(true);
-            }
-          }
-        }
-      }
+      const moveEntries=driveTargets.map(file=>({batchId,fileId:file.id,fileName:file.name,newParentId:resolvedParentId!,oldParents:Array.isArray(file.parents)?[...file.parents]:[],expectedModifiedTime:file.modifiedTime,timestamp}));
+      try{const results=await moveDriveFilesWithLog(token,moveEntries);for(let i=0;i<results.length;i++){const file=driveTargets[i],result=results[i];updatedParentsMap.set(file.id,result.parents);setCanUndoMove(true);if(result.logWarning){logWarningCount++;console.warn(`Move log warning for ${file.name}:`,result.logWarning)}}}
+      catch(err:any){console.warn('Drive move batch failed:',err);if(err?.status===401||isAuthExpiredError(err?.message)){const expiredMsg=err?.message||'Google Drive session expired (401). Please sign in again.';authExpiredMsg=expiredMsg;setCachedAccessToken(null);setGoogleAccessToken(null);setIsGoogleConnected(false);setSyncStats(prev=>({...prev,status:'Auth expired'}));setAuthErrorMessage(expiredMsg);setAuthErrorModalOpen(true);failCount=driveTargets.length}else if(err?.busy||err?.walBlocked){failCount=driveTargets.length}else if(err?.pendingRetained){pendingRetainedCount=driveTargets.length;setCanUndoMove(true)}else failCount=driveTargets.length;}
 
       const localTargets = targets.filter(f => !f.isGoogleDriveItem);
       const localTargetIds = new Set(localTargets.map(f => f.id));
@@ -717,14 +684,7 @@ export function useDriveApp() {
         })
       );
 
-      if (localLogEntries.length > 0) {
-        await addMoveLogEntries(localLogEntries)
-          .then(() => setCanUndoMove(true))
-          .catch(err => {
-            logWarningCount++;
-            console.warn('Failed to persist local move log:', err);
-          });
-      }
+      if(localLogEntries.length>0){await runWithUndoLock(async()=>{await addMoveLogEntries(localLogEntries);setCanUndoMove(true)},()=>{throw new Error('Another Move/Undo operation is already in progress.')}).catch(err=>{logWarningCount++;console.warn('Failed to persist local move log:',err)})}
 
       const movedIds = [...updatedParentsMap.keys(), ...localTargetIds];
       const driveMovedCount = updatedParentsMap.size;
@@ -1034,10 +994,7 @@ export function useDriveApp() {
       }
       showDriveToast(`Caching "${target.name}" for offline access...`);
       try {
-        const { bytes, contentType } = await downloadDriveFileBytes(token, target.id, target.mimeType);
-        const blob = new Blob([bytes], { type: contentType });
-        await saveOfflineBlob(target.id, blob);
-        const shaHex = await computeSha256Hex(bytes);
+        offlineAbortControllersRef.current.get(target.id)?.abort();const controller=new AbortController();offlineAbortControllersRef.current.set(target.id,controller);const before=await getDriveFileMetadata(token,target.id);if(before.modifiedTime&&before.modifiedTime!==target.modifiedTime)throw new Error('File changed remotely before offline download. Sync and retry.');const {bytes,contentType}=await downloadDriveFileBytes(token,target.id,target.mimeType,controller.signal);if(controller.signal.aborted)throw new DOMException('Offline pin cancelled','AbortError');const shaHex=await computeSha256Hex(bytes);const after=await getDriveFileMetadata(token,target.id);if(before.modifiedTime&&after.modifiedTime&&before.modifiedTime!==after.modifiedTime)throw new Error('File changed remotely during offline download. The snapshot was discarded.');const blob=new Blob([bytes],{type:contentType});await saveOfflineBlob(target.id,blob);
         const hashPrefix = isGoogleWorkspaceNative(target.mimeType) ? 'export-sha256' : 'sha256';
         const verification = target.md5Checksum
           ? null
@@ -1059,7 +1016,7 @@ export function useDriveApp() {
       } catch (err: any) {
         console.warn('Offline pin failed:', err);
         showDriveToast(`Could not cache "${target.name}": ${err?.message || 'Download failed'}`);
-      }
+      } finally { offlineAbortControllersRef.current.delete(target.id); }
       return;
     }
 
@@ -1124,8 +1081,7 @@ export function useDriveApp() {
               failed++;
               continue;
             }
-            const { bytes } = await downloadDriveFileBytes(token, file.id, file.mimeType);
-            const hex = await computeSha256Hex(bytes);
+            const before=await getDriveFileMetadata(token,file.id);if(before.modifiedTime&&before.modifiedTime!==file.modifiedTime){failed++;continue;}const {bytes}=await downloadDriveFileBytes(token,file.id,file.mimeType);const hex=await computeSha256Hex(bytes);const after=await getDriveFileMetadata(token,file.id);if(before.modifiedTime&&after.modifiedTime&&before.modifiedTime!==after.modifiedTime){failed++;continue;}
             hashed.set(file.id, createHashVerificationUpdate(file, `${prefix}:${hex}`));
             if (isWorkspace) exportedCount++;
             continue;
@@ -1205,7 +1161,7 @@ export function useDriveApp() {
           : 'Vault is still loading saved notes. Please wait a moment and try again.');
       }
       const nextVaultFiles = update(vaultFilesRef.current);
-      await saveAppState('vault', nextVaultFiles);
+      const nextRevision=await saveAppStateIfRevision('vault',nextVaultFiles,vaultRevisionRef.current);vaultRevisionRef.current=nextRevision;
       vaultFilesRef.current = nextVaultFiles;
       setVaultFiles(nextVaultFiles);
     });
