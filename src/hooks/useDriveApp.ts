@@ -45,7 +45,12 @@ import {
 } from '../lib/appDb';
 import { createHashVerificationUpdate, requiresLiveDriveHashVerification } from '../lib/duplicateVerification';
 import { createUniqueId } from '../lib/uniqueId';
-import { checkMoveAuthGuard, mergeStateListsById } from '../lib/driveSafetyGuards';
+import {
+  checkMoveAuthGuard,
+  clearDriveOfflineCacheOnSignOut,
+  commitOfflineBlobIfSessionCurrent,
+  mergeStateListsById,
+} from '../lib/driveSafetyGuards';
 
 const LEGACY_LS_FILES = 'drive_app_files_v2';
 const LEGACY_LS_FOLDERS = 'drive_app_folders_v2';
@@ -133,7 +138,9 @@ export function useDriveApp() {
   const mountedRef = useRef<boolean>(true);
   const syncGenerationRef = useRef<number>(0);
   const syncAbortRef = useRef<AbortController | null>(null);
+  const authSessionRef = useRef<number>(0);
   const offlinePinControllersRef = useRef<Map<string, AbortController>>(new Map());
+  const inFlightOfflineWritesRef = useRef<Map<string, Promise<unknown>>>(new Map());
   const filesRef = useRef<DriveFile[]>(INITIAL_DEMO_FILES);
   const lastPersistedFilesRef = useRef<DriveFile[] | null>(null);
   const lastPersistedFoldersRef = useRef<FolderItem[] | null>(null);
@@ -166,6 +173,7 @@ export function useDriveApp() {
   }, []);
 
   const abortAllOfflinePins = useCallback(() => {
+    authSessionRef.current += 1;
     for (const controller of offlinePinControllersRef.current.values()) {
       controller.abort();
     }
@@ -714,13 +722,15 @@ export function useDriveApp() {
       const driveFileIds = filesRef.current.filter(f => f.isGoogleDriveItem || DEMO_FILE_IDS.has(f.id)).map(f => f.id);
       const signOutClean = await googleSignOut();
       let cacheCleared = true;
-      if (driveFileIds.length > 0) {
-        try {
-          await removeOfflineBlobs(driveFileIds);
-        } catch (cacheError) {
-          cacheCleared = false;
-          console.warn('Could not clear all cached Drive blobs on sign-out:', cacheError);
-        }
+      try {
+        await clearDriveOfflineCacheOnSignOut({
+          driveFileIds,
+          inFlightWrites: inFlightOfflineWritesRef.current,
+          removeBlobs: removeOfflineBlobs,
+        });
+      } catch (cacheError) {
+        cacheCleared = false;
+        console.warn('Could not clear all cached Drive blobs on sign-out:', cacheError);
       }
       setIsGoogleLoading(false);
       setIsDemoDrive(false);
@@ -1338,7 +1348,11 @@ export function useDriveApp() {
     }
 
     if (target.isGoogleDriveItem && googleAccessToken) {
+      const sessionGen = authSessionRef.current;
       const token = await ensureValidToken();
+      if (!mountedRef.current || authSessionRef.current !== sessionGen) {
+        return;
+      }
       if (!token) {
         showDriveToast('Sign in expired. Reconnect to pin Drive files offline.');
         return;
@@ -1347,6 +1361,7 @@ export function useDriveApp() {
       offlinePinControllersRef.current.set(id, controller);
       const isPinCurrent = () =>
         mountedRef.current &&
+        authSessionRef.current === sessionGen &&
         !controller.signal.aborted &&
         offlinePinControllersRef.current.get(id) === controller;
 
@@ -1393,8 +1408,17 @@ export function useDriveApp() {
         }
 
         const blob = new Blob([bytes], { type: contentType });
-        await saveOfflineBlob(target.id, blob);
-        if (!mountedRef.current) return;
+        const committed = await commitOfflineBlobIfSessionCurrent({
+          fileId: target.id,
+          blob,
+          sessionGeneration: sessionGen,
+          getCurrentSessionGeneration: () => authSessionRef.current,
+          isAborted: () => controller.signal.aborted || !mountedRef.current,
+          inFlightWrites: inFlightOfflineWritesRef.current,
+          saveBlob: saveOfflineBlob,
+          removeBlob: removeOfflineBlob,
+        });
+        if (!committed || !isPinCurrent()) return;
 
         setFiles(prev => {
           const next = prev.map(f =>

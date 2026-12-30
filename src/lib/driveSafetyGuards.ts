@@ -114,3 +114,60 @@ export function mergeStateListsById<T extends { id: string }>(
     conflictedIds,
   };
 }
+
+/**
+ * Coordinates an offline Drive blob write with sign-out so a late-committing
+ * IndexedDB transaction cannot leave private Drive bytes behind after sign-out.
+ * Returns true only if the write committed under the still-active session.
+ */
+export async function commitOfflineBlobIfSessionCurrent(opts: {
+  fileId: string;
+  blob: Blob;
+  sessionGeneration: number;
+  getCurrentSessionGeneration: () => number;
+  isAborted: () => boolean;
+  inFlightWrites: Map<string, Promise<unknown>>;
+  saveBlob: (fileId: string, blob: Blob) => Promise<void>;
+  removeBlob: (fileId: string) => Promise<void>;
+}): Promise<boolean> {
+  if (opts.getCurrentSessionGeneration() !== opts.sessionGeneration || opts.isAborted()) {
+    return false;
+  }
+
+  const writePromise = opts.saveBlob(opts.fileId, opts.blob);
+  opts.inFlightWrites.set(opts.fileId, writePromise);
+  try {
+    await writePromise;
+    if (opts.getCurrentSessionGeneration() !== opts.sessionGeneration || opts.isAborted()) {
+      await opts.removeBlob(opts.fileId).catch(() => undefined);
+      return false;
+    }
+    return true;
+  } finally {
+    if (opts.inFlightWrites.get(opts.fileId) === writePromise) {
+      opts.inFlightWrites.delete(opts.fileId);
+    }
+  }
+}
+
+/**
+ * Waits for any in-flight Drive offline blob writes to settle, then purges
+ * both known Drive file IDs and every file ID that had an in-flight write.
+ */
+export async function clearDriveOfflineCacheOnSignOut(opts: {
+  driveFileIds: string[];
+  inFlightWrites: Map<string, Promise<unknown>>;
+  removeBlobs: (fileIds: string[]) => Promise<void>;
+}): Promise<void> {
+  const idsToClear = new Set<string>(opts.driveFileIds);
+  const pendingWrites = Array.from(opts.inFlightWrites.entries());
+  for (const [fileId] of pendingWrites) {
+    idsToClear.add(fileId);
+  }
+  if (pendingWrites.length > 0) {
+    await Promise.allSettled(pendingWrites.map(([, promise]) => promise));
+  }
+  if (idsToClear.size > 0) {
+    await opts.removeBlobs(Array.from(idsToClear));
+  }
+}
