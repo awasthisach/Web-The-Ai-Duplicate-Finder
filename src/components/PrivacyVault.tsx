@@ -1,17 +1,26 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Lock, Plus, Trash2, KeyRound, Eye, EyeOff, ShieldCheck, AlertCircle } from 'lucide-react';
 import { VaultFile } from '../types';
 import { formatBytes } from '../lib/driveApi';
-import { encryptVaultText, decryptVaultText } from '../lib/vaultCrypto';
+import { encryptVaultText, decryptVaultText, VAULT_AUTO_LOCK_MS } from '../lib/vaultCrypto';
+import { startVaultAutoLockTimer } from '../lib/vaultAutoLock';
 import { decodeVaultNotePayload, encodeVaultNotePayload, VaultNoteMetadata } from '../lib/vaultRecord';
-import { migrateVaultNoteToV2 } from '../lib/vaultMigration';
+import {
+  isLegacyBase64VaultRecord,
+  migrateVaultNoteToV2,
+  needsVaultKdfUpgrade,
+  upgradeVaultRecordKdf,
+} from '../lib/vaultMigration';
 import { createUniqueId } from '../lib/uniqueId';
 
 interface PrivacyVaultProps {
   vaultFiles: VaultFile[];
   onAddVaultFile: (file: VaultFile) => Promise<void>;
   onDeleteVaultFile: (id: string) => Promise<void>;
-  onUpdateVaultFile: (file: VaultFile) => Promise<void>;
+  onUpdateVaultFile: (
+    file: VaultFile,
+    options?: { skipToast?: boolean; verifyV2ReadBack?: boolean }
+  ) => Promise<void>;
 }
 
 export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
@@ -34,6 +43,9 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
   const [decryptedMetadata, setDecryptedMetadata] = useState<Record<string, VaultNoteMetadata>>({});
   const [decryptError, setDecryptError] = useState<string | null>(null);
   const [isDecrypting, setIsDecrypting] = useState(false);
+  const [vaultNotice, setVaultNotice] = useState<string | null>(null);
+  const [reenterTargetId, setReenterTargetId] = useState<string | null>(null);
+  const [reenterContent, setReenterContent] = useState('');
   const [migrationPassphrase, setMigrationPassphrase] = useState('');
   const [migrationConfirmPassphrase, setMigrationConfirmPassphrase] = useState('');
   const [migrationTargetId, setMigrationTargetId] = useState<string | null>(null);
@@ -41,6 +53,41 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
   const [migrationError, setMigrationError] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
+
+  const lockAllNotes = useCallback((notice?: string) => {
+    setDecryptedText({});
+    setDecryptedMetadata({});
+    setUnlockPassphrase('');
+    setActiveDecryptId(null);
+    setDecryptError(null);
+    setReenterTargetId(null);
+    setReenterContent('');
+    setMigrationTargetId(null);
+    setMigrationPassphrase('');
+    setMigrationConfirmPassphrase('');
+    setMigrationError(null);
+    if (notice) setVaultNotice(notice);
+  }, []);
+
+  const hasUnlockedNotes = Object.keys(decryptedText).length > 0;
+
+  // Auto-lock after 5 minutes of inactivity and clear all decrypted text from React state.
+  useEffect(() => {
+    if (!hasUnlockedNotes) return;
+    const controller = startVaultAutoLockTimer(() => {
+      lockAllNotes('Vault auto-locked after 5 minutes of inactivity.');
+    }, VAULT_AUTO_LOCK_MS);
+    const events: Array<keyof WindowEventMap> = ['pointerdown', 'keydown', 'mousemove', 'touchstart', 'scroll'];
+    for (const event of events) {
+      window.addEventListener(event, controller.reset, { passive: true });
+    }
+    return () => {
+      controller.stop();
+      for (const event of events) {
+        window.removeEventListener(event, controller.reset);
+      }
+    };
+  }, [hasUnlockedNotes, lockAllNotes]);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -57,7 +104,7 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
         name: noteTitle.trim(),
         category: 'document',
         tags: ['vault', 'aes-gcm-256'],
-        description: 'Encrypted with PBKDF2 + AES-GCM-256',
+        description: 'Encrypted with PBKDF2 (600k iterations) + AES-GCM-256',
         size: new TextEncoder().encode(noteContent).byteLength,
         createdTime: new Date().toISOString(),
       };
@@ -65,6 +112,8 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
       const newVaultItem: VaultFile = {
         id: createUniqueId('vault'),
         formatVersion: 2,
+        kdfVersion: payload.kdfVersion,
+        cipherVersion: payload.cipherVersion,
         name: 'Encrypted note',
         encryptedData: payload.encryptedData,
         iv: payload.iv,
@@ -81,6 +130,7 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
       setNoteContent('');
       setPassphrase('');
       setIsAdding(false);
+      setVaultNotice(null);
     } catch (err: any) {
       setFormError(err?.message || 'Failed to encrypt note.');
     } finally {
@@ -90,6 +140,18 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
 
   const handleUnlock = async (vf: VaultFile) => {
     setDecryptError(null);
+    setVaultNotice(null);
+    // Legacy base64 entries are never auto-decoded; require manual re-entry to migrate.
+    if (isLegacyBase64VaultRecord(vf)) {
+      setActiveDecryptId(null);
+      setUnlockPassphrase('');
+      setReenterTargetId(vf.id);
+      setReenterContent('');
+      setMigrationPassphrase('');
+      setMigrationConfirmPassphrase('');
+      setMigrationError(null);
+      return;
+    }
     if (!unlockPassphrase) {
       setDecryptError('Please enter the passphrase.');
       return;
@@ -97,23 +159,37 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
 
     setIsDecrypting(true);
     try {
-      // Detect legacy base64-only entries created before AES-GCM upgrade
-      if (vf.iv.startsWith('iv-') && vf.salt.startsWith('salt-')) {
-        const binary = atob(vf.encryptedData);
-        const bytes = Uint8Array.from(binary, c => c.charCodeAt(0));
-        const decoded = new TextDecoder().decode(bytes);
-        setDecryptedText(prev => ({ ...prev, [vf.id]: decoded }));
-      } else {
-        const plaintext = await decryptVaultText(
-          { encryptedData: vf.encryptedData, iv: vf.iv, salt: vf.salt },
-          unlockPassphrase
-        );
-        const decoded = decodeVaultNotePayload(plaintext);
-        setDecryptedText(prev => ({ ...prev, [vf.id]: decoded.content }));
-        if (decoded.version === 2) {
-          setDecryptedMetadata(prev => ({ ...prev, [vf.id]: decoded.metadata }));
+      const plaintext = await decryptVaultText(
+        {
+          encryptedData: vf.encryptedData,
+          iv: vf.iv,
+          salt: vf.salt,
+          kdfVersion: vf.kdfVersion,
+          cipherVersion: vf.cipherVersion,
+        },
+        unlockPassphrase
+      );
+      const decoded = decodeVaultNotePayload(plaintext);
+      setDecryptedText(prev => ({ ...prev, [vf.id]: decoded.content }));
+      if (decoded.version === 2) {
+        setDecryptedMetadata(prev => ({ ...prev, [vf.id]: decoded.metadata }));
+      }
+
+      // Upgrade v1 KDF/cipher records (310,000 iterations) to v2 (600,000 iterations) on unlock.
+      // Single read-back runs inside handleUpdateVaultFile (commitVaultUpdateWithReadback)
+      // BEFORE React/in-memory vault state is updated (FIX 1, option a).
+      if (needsVaultKdfUpgrade(vf)) {
+        try {
+          const upgraded = await upgradeVaultRecordKdf(vf, plaintext, unlockPassphrase);
+          await onUpdateVaultFile(upgraded, { skipToast: true, verifyV2ReadBack: true });
+          setVaultNotice('Vault record upgraded to PBKDF2-SHA256 (600,000 iterations, v2).');
+        } catch (upgradeErr: any) {
+          setVaultNotice(
+            `Note unlocked, but KDF upgrade to v2 could not be verified: ${upgradeErr?.message || 'Storage error'}`
+          );
         }
       }
+
       setUnlockPassphrase('');
       setActiveDecryptId(null);
     } catch (err: any) {
@@ -123,9 +199,12 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
     }
   };
 
-  const handleMigrate = async (vf: VaultFile) => {
-    const content = decryptedText[vf.id];
-    if (content === undefined) return;
+  const handleMigrate = async (vf: VaultFile, contentOverride?: string) => {
+    const content = contentOverride !== undefined ? contentOverride : decryptedText[vf.id];
+    if (content === undefined || (contentOverride !== undefined && !content.trim())) {
+      setMigrationError('Please re-enter the note content before migrating.');
+      return;
+    }
     if (migrationPassphrase.length < 12) {
       setMigrationError('New passphrase must be at least 12 characters.');
       return;
@@ -145,6 +224,8 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
       setMigrationPassphrase('');
       setMigrationConfirmPassphrase('');
       setMigrationTargetId(null);
+      setReenterTargetId(null);
+      setReenterContent('');
       handleHide(vf.id);
     } catch (err: any) {
       setMigrationError(err?.message || 'Could not migrate this vault note.');
@@ -178,6 +259,10 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
     try {
       await onDeleteVaultFile(id);
       handleHide(id);
+      if (reenterTargetId === id) {
+        setReenterTargetId(null);
+        setReenterContent('');
+      }
       if (activeDecryptId === id) {
         setActiveDecryptId(null);
         setUnlockPassphrase('');
@@ -206,7 +291,7 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
                 </span>
               </div>
               <p className="text-xs text-zinc-600 dark:text-zinc-400">
-                Client-side encryption using PBKDF2 (310,000 iterations) &amp; AES-GCM; note titles and metadata are encrypted for new records.
+                Client-side encryption using PBKDF2-SHA256 (600,000 iterations, v2) &amp; AES-GCM; auto-locks after 5 minutes of inactivity.
               </p>
             </div>
           </div>
@@ -224,6 +309,12 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
           </button>
         </div>
       </div>
+
+      {vaultNotice && (
+        <div role="status" className="rounded-xl px-3.5 py-2.5 bg-purple-50 dark:bg-purple-950/30 border border-purple-200 dark:border-purple-900/50 text-xs text-purple-800 dark:text-purple-200">
+          {vaultNotice}
+        </div>
+      )}
 
       {isAdding && (
         <form onSubmit={handleSave} className="p-4 rounded-2xl border border-purple-200 dark:border-purple-800 bg-white dark:bg-zinc-900 space-y-3">
@@ -337,6 +428,24 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
                       >
                         <EyeOff className="w-3.5 h-3.5" /> Hide
                       </button>
+                    ) : isLegacy ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveDecryptId(null);
+                          setUnlockPassphrase('');
+                          setDecryptError(null);
+                          setReenterTargetId(reenterTargetId === vf.id ? null : vf.id);
+                          setReenterContent('');
+                          setMigrationPassphrase('');
+                          setMigrationConfirmPassphrase('');
+                          setMigrationError(null);
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-amber-300 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-[11px] font-semibold hover:bg-amber-50 dark:hover:bg-amber-950/40"
+                        title="Re-enter note to migrate"
+                      >
+                        Re-enter note to migrate
+                      </button>
                     ) : (
                       <button
                         type="button"
@@ -363,7 +472,65 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
                   </div>
                 </div>
 
-                {isPrompting && !isUnlocked && (
+                {isLegacy && reenterTargetId === vf.id && !isUnlocked && (
+                  <div className="px-3.5 pb-3.5 pt-2 border-t border-amber-200/70 dark:border-amber-900/50 bg-amber-50/50 dark:bg-amber-950/20 space-y-2">
+                    <p className="text-[11px] text-amber-800 dark:text-amber-300">
+                      Re-enter note to migrate: legacy base64 entries are not auto-decoded. Type the note content again and encrypt it with a 12+ character passphrase.
+                    </p>
+                    <textarea
+                      value={reenterContent}
+                      onChange={e => setReenterContent(e.target.value)}
+                      rows={3}
+                      placeholder="Re-enter note content to migrate..."
+                      className="w-full px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs"
+                    />
+                    <input
+                      type="password"
+                      value={migrationPassphrase}
+                      onChange={e => setMigrationPassphrase(e.target.value)}
+                      placeholder="New passphrase (minimum 12 characters)"
+                      minLength={12}
+                      className="w-full px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs"
+                    />
+                    <input
+                      type="password"
+                      value={migrationConfirmPassphrase}
+                      onChange={e => setMigrationConfirmPassphrase(e.target.value)}
+                      placeholder="Confirm new passphrase"
+                      minLength={12}
+                      className="w-full px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs"
+                    />
+                    {migrationError && (
+                      <p className="text-[11px] text-rose-600 dark:text-rose-400">{migrationError}</p>
+                    )}
+                    <div className="flex justify-end gap-2">
+                      <button
+                        type="button"
+                        disabled={migrationBusy}
+                        onClick={() => {
+                          setReenterTargetId(null);
+                          setReenterContent('');
+                          setMigrationPassphrase('');
+                          setMigrationConfirmPassphrase('');
+                          setMigrationError(null);
+                        }}
+                        className="px-2.5 py-1 rounded-lg border border-zinc-200 dark:border-zinc-700 text-[11px]"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        disabled={migrationBusy || !reenterContent.trim() || migrationPassphrase.length < 12 || !migrationConfirmPassphrase}
+                        onClick={() => { void handleMigrate(vf, reenterContent); }}
+                        className="px-3 py-1 rounded-lg bg-amber-600 text-white text-[11px] font-semibold disabled:opacity-50"
+                      >
+                        {migrationBusy ? 'Migrating…' : 'Encrypt & Migrate'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {isPrompting && !isUnlocked && !isLegacy && (
                   <div className="px-3.5 pb-3.5 pt-1 border-t border-zinc-100 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/40 space-y-2">
                     <div className="flex gap-2">
                       <input
@@ -376,7 +543,7 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
                             handleUnlock(vf);
                           }
                         }}
-                        placeholder={isLegacy ? 'Enter any value to view legacy note' : 'Enter passphrase to decrypt'}
+                        placeholder="Enter passphrase to decrypt"
                         className="flex-1 px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-xs"
                         autoFocus
                       />

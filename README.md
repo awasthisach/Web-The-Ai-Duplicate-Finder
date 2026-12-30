@@ -18,7 +18,7 @@ A local-first, privacy-focused client-side web app for **Google Drive** featurin
 - **Real Folders & Move**: Fetches actual Drive folders (`mimeType = 'application/vnd.google-apps.folder'`), creates real Drive folders (`POST /drive/v3/files`), resolves the real My Drive root ID (`GET /drive/v3/files/root?fields=id`), and moves files using `PATCH /drive/v3/files/{id}?addParents=...&removeParents=...&supportsAllDrives=true`.
 - **No Delete**: Delete/trash actions are intentionally excluded to prevent accidental data loss.
 - **Pagination**: Syncs up to 5,000 files per run with clear truncation warning when capped.
-- **Resilient API Calls**: `fetchWithBackoff` retries only safe `GET`/`HEAD`/`OPTIONS` requests on `429`, recognized Google rate-limit `403` reasons, and transient network failures. It supports both seconds and HTTP-date `Retry-After` values; mutating `POST`/`PATCH` requests are never automatically replayed.
+- **Resilient API Calls**: `fetchWithBackoff` (`src/lib/rateLimit.ts`) retries only safe `GET`/`HEAD`/`OPTIONS` requests on `429`, `403` responses with recognized Google rate-limit reasons (`rateLimitExceeded`, `userRateLimitExceeded`, `dailyLimitExceeded`), and transient network failures. It supports both seconds and HTTP-date `Retry-After` values; mutating `POST`/`PATCH` requests are never automatically replayed.
 
 ### 2. Duplicate Organizer (MD5 / SHA-256, Keep-One Rules, WAL Undo & Opt-In ONNX)
 - **Native Drive MD5 & Revision-Bound SHA-256**: Requests `md5Checksum` from Drive metadata (no download needed for binary files), plus **Verify SHA-256** on candidate groups. Live Drive files always download fresh bytes (never trusting potentially stale offline cache blobs), and SHA-256 hashes are bound to the exact `modifiedTime` snapshot.
@@ -28,9 +28,9 @@ A local-first, privacy-focused client-side web app for **Google Drive** featurin
 - **Honest Similarity % & Opt-In In-Browser ONNX**: Confirmed duplicates show `100% exact`; candidates show local metadata similarity (clamped `0–99%`) or opt-in neural cosine similarity (`0–99%`) computed entirely in a dedicated Web Worker with zero backend and zero new npm dependencies. Only metadata (name, category, tags, summary) is embedded — never file bytes. Runtime JS (`@huggingface/transformers@4.4.0/dist/transformers.min.js`), ORT WASM/MJS (`onnxruntime-web@1.31.1`, passed via verified `wasmBinary`), and pinned 40-char Hugging Face commit revisions (`Xenova/paraphrase-multilingual-MiniLM-L12-v2` ~113 MB Hindi/English or `Xenova/all-MiniLM-L6-v2` ~22 MB English) are SHA-256 verified before caching/execution, with stream byte-caps, `credentials: 'omit'`, `referrerPolicy: 'no-referrer'`, and one-click **Clear model cache**. Neural % never unlocks unconfirmed candidate moves.
 - **Shortcuts & Workspace Files**: Detects `shortcutDetails` and labels shortcuts/Google Docs clearly instead of showing misleading `0 B`.
 
-### 3. Cross-Lingual Keyword Search (Hindi · Hinglish · English)
+### 3. Cross-Lingual Keyword & Concept-Map Search (Hindi · Hinglish · English)
 - **Script-Safe Tokenization**: Uses NFC normalization and Unicode property classes (`\p{L}\p{M}\p{N}`) so Hindi/Devanagari letters and combining marks (matras) match reliably.
-- **Local Concept Expansion & Fuzzy Matching**: Expands Hindi/Hinglish/English concepts (e.g., `"employment"` ↔ `"बेरोजगारी"`, `"hemp"` ↔ `"भांग"`) plus prefix/stem matching — 100% locally in the browser with `exact` / `semantic` / `fuzzy` badges. The semantic tier uses curated local concept expansion, not neural embeddings or a remote AI model.
+- **Local Concept-Map Expansion & Fuzzy Matching**: Expands Hindi/Hinglish/English keywords using a static local concept map (e.g., `"employment"` ↔ `"बेरोजगारी"`, `"hemp"` ↔ `"भांग"`) plus prefix/stem matching — locally in the browser with `exact` / `semantic` / `fuzzy` badges. Default search is **keyword and concept-map matching, not neural/ML semantic search** (opt-in ONNX similarity in Duplicate Organizer is separate).
 - **Empty & Punctuation Guards**: Empty or punctuation-only queries never produce false-positive matches.
 
 ### 4. Real Offline Pinning (IndexedDB)
@@ -41,9 +41,9 @@ A local-first, privacy-focused client-side web app for **Google Drive** featurin
 - Offline banner reports the exact number of cached files available.
 
 ### 5. Client-Side Encrypted Note Vault
-- Encrypts notes directly in the browser using the **Web Crypto API**: **PBKDF2 (SHA-256, 310,000 iterations)** with random 16-byte salt and **AES-GCM 256-bit** with random 12-byte IV.
-- Full UTF-8 / Devanagari support, a **12-character minimum for new passphrases**, backward-compatible decryption of existing vault entries, and in-place **Decrypt / View / Hide**.
-- Passphrases are never stored. New v2 notes encrypt the body and identifying metadata (title, category, tags, description, size, and creation time) together in one AES-GCM payload. Older v1 AES-GCM and pre-AES-GCM Base64 entries remain readable and are labelled as legacy; their historical metadata remains plaintext until the user explicitly migrates each unlocked note. Migration requires a confirmed new passphrase and persists the encrypted replacement before replacing the old record. Pre-AES-GCM Base64 note bodies are not encrypted at rest until migrated. See [SECURITY.md](SECURITY.md).
+- Encrypts notes directly in the browser using the **Web Crypto API**: **PBKDF2 (SHA-256, 600,000 iterations for v2; 310,000 iterations for legacy v1)** with random 16-byte salt and **AES-GCM 256-bit** with random 12-byte IV.
+- Full UTF-8 / Devanagari support, a **12-character minimum for new passphrases**, backward-compatible decryption of existing v1 entries (upgraded to v2 KDF on successful unlock only after v2 write is read back and verified), **5-minute inactivity auto-lock** clearing decrypted text from memory, and in-place **Decrypt / View / Hide**.
+- Passphrases are never stored. New v2 notes store `formatVersion: 2`, `kdfVersion: 2`, and `cipherVersion: 2`, encrypting the body and identifying metadata (title, category, tags, description, size, and creation time) together in one AES-GCM payload. Pre-AES-GCM Base64 entries (`iv-`/`salt-`) are never auto-decoded; they show **Re-enter note to migrate** so the user can re-enter and encrypt them safely. See [SECURITY.md](SECURITY.md).
 
 ---
 
