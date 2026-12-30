@@ -58,6 +58,7 @@ import {
 } from '../lib/reliabilityGuards';
 import { createRevisionedStatePersister, RevisionedPersister } from '../lib/idbRevisionCoordinator';
 import { dispatchMountedToast } from '../lib/uiGuards';
+import { getVaultUpdateToastMessage } from '../lib/vaultMigration';
 
 const LEGACY_LS_FILES = 'drive_app_files_v2';
 const LEGACY_LS_FOLDERS = 'drive_app_folders_v2';
@@ -1484,14 +1485,26 @@ export function useDriveApp() {
     showDriveToast('Vault item removed.');
   };
 
-  const handleUpdateVaultFile = async (updatedFile: VaultFile): Promise<void> => {
+  const handleReadVaultFile = useCallback(async (id: string): Promise<VaultFile | null> => {
+    const stored = await loadAppStateWithRevision<VaultFile[]>('vault');
+    return stored.value?.find(file => file.id === id) ?? null;
+  }, []);
+
+  const handleUpdateVaultFile = async (
+    updatedFile: VaultFile,
+    options?: { skipToast?: boolean }
+  ): Promise<void> => {
+    let previousFile: VaultFile | undefined;
     await commitVaultFiles(current => {
-      if (!current.some(file => file.id === updatedFile.id)) {
+      previousFile = current.find(file => file.id === updatedFile.id);
+      if (!previousFile) {
         throw new Error('Vault note no longer exists. Reload the Vault and try again.');
       }
       return current.map(file => file.id === updatedFile.id ? updatedFile : file);
     });
-    showDriveToast('Vault note migrated. Its title and metadata are now encrypted.');
+    if (!options?.skipToast) {
+      showDriveToast(getVaultUpdateToastMessage(previousFile, updatedFile));
+    }
   };
 
   const handleCorpusChange = useCallback(
@@ -1562,6 +1575,7 @@ export function useDriveApp() {
     handleAddVaultFile,
     handleDeleteVaultFile,
     handleUpdateVaultFile,
+    handleReadVaultFile,
     ensureValidToken,
     getAccessToken,
   };

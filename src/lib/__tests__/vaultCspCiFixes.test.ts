@@ -1,3 +1,6 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   decryptVaultText,
@@ -8,6 +11,7 @@ import {
 } from '../vaultCrypto';
 import { startVaultAutoLockTimer } from '../vaultAutoLock';
 import {
+  getVaultUpdateToastMessage,
   isLegacyBase64VaultRecord,
   needsVaultKdfUpgrade,
   upgradeVaultRecordKdf,
@@ -23,13 +27,8 @@ import {
   TRANSFORMERS_CDN_URL,
 } from '../embeddingService';
 import type { VaultFile } from '../../types';
-import privacyVaultSource from '../../components/PrivacyVault.tsx?raw';
 
-const workflowFiles = import.meta.glob<string>('../../../.github/workflows/*.yml', {
-  query: '?raw',
-  import: 'default',
-  eager: true,
-});
+const workflowsDir = join(dirname(fileURLToPath(import.meta.url)), '../../../.github/workflows');
 
 function bytesToBase64(bytes: Uint8Array): string {
   let binary = '';
@@ -162,14 +161,23 @@ describe('Vault KDF v2, auto-lock, legacy guard, CSP/ONNX manifest, and CI workf
       category: 'document',
       tags: [],
     };
+    const atobSpy = vi.spyOn(globalThis, 'atob');
     expect(isLegacyBase64VaultRecord(legacyBase64Record)).toBe(true);
     expect(needsVaultKdfUpgrade(legacyBase64Record)).toBe(false);
+    const write = vi.fn();
+    const readBack = vi.fn();
     await expect(
-      upgradeVaultRecordKdf(legacyBase64Record, 'anything', 'strong-passphrase-123')
+      upgradeVaultRecordKdfWithReadback({
+        record: legacyBase64Record,
+        decryptedRawPayload: 'anything',
+        passphrase: 'strong-passphrase-123',
+        write,
+        readBack,
+      })
     ).rejects.toThrow('Legacy unencrypted note must be re-entered to migrate.');
-
-    expect(privacyVaultSource).not.toContain('atob(');
-    expect(privacyVaultSource).toContain('Re-enter note to migrate');
+    expect(atobSpy).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+    expect(readBack).not.toHaveBeenCalled();
   });
 
   it('removes unused JSEP entries and checks every activeManifest entry in hasRequiredArtifactsVerified', () => {
@@ -218,11 +226,13 @@ describe('Vault KDF v2, auto-lock, legacy guard, CSP/ONNX manifest, and CI workf
     expect(api.hasRequiredArtifactsVerified(modelId, rev)).toBe(true);
   });
 
-  it('pins every GitHub Actions uses: line to a 40-char commit SHA and gates deploy on e2e', () => {
-    const entries = Object.entries(workflowFiles);
+  it('pins every GitHub Actions uses: line to a 40-char commit SHA with a trailing tag comment and gates deploy on e2e', () => {
+    const entries = readdirSync(workflowsDir)
+      .filter(file => file.endsWith('.yml') || file.endsWith('.yaml'))
+      .map(file => [file, readFileSync(join(workflowsDir, file), 'utf8')] as const);
     expect(entries.length).toBeGreaterThanOrEqual(3);
 
-    const pinnedPattern = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*@[0-9a-f]{40}(?:\s+#.*)?$/;
+    const pinnedPattern = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*@[0-9a-f]{40}\s+#\s*\S+/;
     let usesCount = 0;
 
     for (const [file, content] of entries) {
@@ -235,7 +245,7 @@ describe('Vault KDF v2, auto-lock, legacy guard, CSP/ONNX manifest, and CI workf
     }
     expect(usesCount).toBeGreaterThan(0);
 
-    const deployEntry = entries.find(([file]) => file.endsWith('/deploy.yml'));
+    const deployEntry = entries.find(([file]) => file === 'deploy.yml');
     expect(deployEntry).toBeDefined();
     const deployYml = deployEntry![1];
     expect(deployYml).toMatch(/^\s{2}e2e:/m);
@@ -305,5 +315,20 @@ describe('Vault KDF v2, auto-lock, legacy guard, CSP/ONNX manifest, and CI workf
     controller.stop();
     vi.advanceTimersByTime(VAULT_AUTO_LOCK_MS * 2);
     expect(onLock).not.toHaveBeenCalled();
+  });
+
+  it('shows the migrated/encrypted toast only when formatVersion changes from legacy (unset) to v2 (Task 1d)', () => {
+    expect(
+      getVaultUpdateToastMessage(undefined, { formatVersion: 2 })
+    ).toBe('Vault note migrated. Its title and metadata are now encrypted.');
+    expect(
+      getVaultUpdateToastMessage({ formatVersion: undefined }, { formatVersion: 2 })
+    ).toBe('Vault note migrated. Its title and metadata are now encrypted.');
+    expect(
+      getVaultUpdateToastMessage({ formatVersion: 2 }, { formatVersion: 2 })
+    ).toBe('Vault note saved.');
+    expect(
+      getVaultUpdateToastMessage({ formatVersion: undefined }, { formatVersion: undefined })
+    ).toBe('Vault note saved.');
   });
 });

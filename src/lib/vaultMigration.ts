@@ -131,3 +131,19 @@ export async function upgradeVaultRecordKdfWithReadback(opts: {
   }
   return upgraded;
 }
+
+/**
+ * Returns the toast message for a Vault update (Task 1d).
+ * Shows the "migrated / encrypted" message only when formatVersion actually
+ * changes from v1 (unset/1) to v2; ordinary edits and KDF-only updates show
+ * the normal saved message.
+ */
+export function getVaultUpdateToastMessage(
+  previous: Pick<VaultFile, 'formatVersion'> | undefined,
+  updated: Pick<VaultFile, 'formatVersion'>
+): string {
+  if (previous?.formatVersion !== 2 && updated.formatVersion === 2) {
+    return 'Vault note migrated. Its title and metadata are now encrypted.';
+  }
+  return 'Vault note saved.';
+}

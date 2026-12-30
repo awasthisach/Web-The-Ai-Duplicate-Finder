@@ -9,7 +9,7 @@ import {
   isLegacyBase64VaultRecord,
   migrateVaultNoteToV2,
   needsVaultKdfUpgrade,
-  upgradeVaultRecordKdf,
+  upgradeVaultRecordKdfWithReadback,
 } from '../lib/vaultMigration';
 import { createUniqueId } from '../lib/uniqueId';
 
@@ -17,7 +17,8 @@ interface PrivacyVaultProps {
   vaultFiles: VaultFile[];
   onAddVaultFile: (file: VaultFile) => Promise<void>;
   onDeleteVaultFile: (id: string) => Promise<void>;
-  onUpdateVaultFile: (file: VaultFile) => Promise<void>;
+  onUpdateVaultFile: (file: VaultFile, options?: { skipToast?: boolean }) => Promise<void>;
+  onReadVaultFile: (id: string) => Promise<VaultFile | null>;
 }
 
 export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
@@ -25,6 +26,7 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
   onAddVaultFile,
   onDeleteVaultFile,
   onUpdateVaultFile,
+  onReadVaultFile,
 }) => {
   const [noteTitle, setNoteTitle] = useState('');
   const [noteContent, setNoteContent] = useState('');
@@ -173,14 +175,20 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
       }
 
       // Upgrade v1 KDF/cipher records (310,000 iterations) to v2 (600,000 iterations) on unlock.
+      // Single read-back verification lives in upgradeVaultRecordKdfWithReadback (no double read in commitVaultFiles).
       if (needsVaultKdfUpgrade(vf)) {
         try {
-          const upgraded = await upgradeVaultRecordKdf(vf, plaintext, unlockPassphrase);
-          await onUpdateVaultFile(upgraded);
+          await upgradeVaultRecordKdfWithReadback({
+            record: vf,
+            decryptedRawPayload: plaintext,
+            passphrase: unlockPassphrase,
+            write: next => onUpdateVaultFile(next, { skipToast: true }),
+            readBack: onReadVaultFile,
+          });
           setVaultNotice('Vault record upgraded to PBKDF2-SHA256 (600,000 iterations, v2).');
         } catch (upgradeErr: any) {
           setVaultNotice(
-            `Note unlocked, but KDF upgrade to v2 could not be saved: ${upgradeErr?.message || 'Storage error'}`
+            `Note unlocked, but KDF upgrade to v2 could not be verified: ${upgradeErr?.message || 'Storage error'}`
           );
         }
       }
