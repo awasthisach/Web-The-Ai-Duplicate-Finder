@@ -32,6 +32,37 @@ export interface FetchDriveOptions {
   signal?: AbortSignal;
 }
 
+export class DriveApiError extends Error {
+  readonly status: number;
+  readonly reason?: string;
+
+  constructor(message: string, status: number, reason?: string) {
+    super(message);
+    this.name = 'DriveApiError';
+    this.status = status;
+    if (reason) this.reason = reason;
+  }
+}
+
+async function createDriveApiError(
+  response: Response,
+  fallbackMessage: string,
+  mapMessage?: (rawMessage: string, reason?: string) => string
+): Promise<DriveApiError> {
+  const errJson = await response.json().catch(() => ({}));
+  const rawMessage: string = errJson?.error?.message || fallbackMessage;
+  const reason: string | undefined =
+    typeof errJson?.error?.errors?.[0]?.reason === 'string' && errJson.error.errors[0].reason
+      ? errJson.error.errors[0].reason
+      : undefined;
+  const message = mapMessage ? mapMessage(rawMessage, reason) : rawMessage;
+  return new DriveApiError(message, response.status, reason);
+}
+
+function escapeDriveQueryValue(value: string): string {
+  return value.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+}
+
 export function mapMimeTypeToCategory(mimeType: string, filename: string = ''): FileCategory {
   const lower = mimeType.toLowerCase();
   const lowerName = filename.toLowerCase();
@@ -175,7 +206,7 @@ export async function fetchGoogleDriveData(
   options: FetchDriveOptions = {}
 ): Promise<{ files: DriveFile[]; isTruncated: boolean }> {
   if (!accessToken) {
-    throw new Error('Valid Google Drive access token is required');
+    throw new DriveApiError('Valid Google Drive access token is required', 401, 'authError');
   }
 
   const {
@@ -222,11 +253,10 @@ export async function fetchGoogleDriveData(
     );
 
     if (!response.ok) {
-      const errJson = await response.json().catch(() => ({}));
-      const msg =
-        errJson?.error?.message ||
-        `Google Drive API error (${response.status}): ${response.statusText}`;
-      throw new Error(msg);
+      throw await createDriveApiError(
+        response,
+        `Google Drive API error (${response.status}): ${response.statusText}`
+      );
     }
 
     const data = await response.json();
@@ -340,9 +370,9 @@ export async function fetchGoogleDriveFolders(
     );
 
     if (!res.ok) {
-      const errJson = await res.json().catch(() => ({}));
-      throw new Error(
-        errJson?.error?.message || `Failed to load folders (${res.status}): ${res.statusText}`
+      throw await createDriveApiError(
+        res,
+        `Failed to load folders (${res.status}): ${res.statusText}`
       );
     }
 
@@ -379,8 +409,7 @@ export async function getMyDriveRootId(accessToken: string): Promise<string> {
   );
 
   if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err?.error?.message || `Failed to resolve root folder (${res.status})`);
+    throw await createDriveApiError(res, `Failed to resolve root folder (${res.status})`);
   }
   const data = await res.json();
   if (!data?.id) {
@@ -391,6 +420,8 @@ export async function getMyDriveRootId(accessToken: string): Promise<string> {
 
 /**
  * Create a real folder on Google Drive (My Drive or Shared Drive).
+ * Checks for an existing non-trashed folder with the same name under the same parent
+ * before sending POST so retried calls never create duplicate folders.
  */
 export async function createGoogleDriveFolder(
   accessToken: string,
@@ -400,6 +431,47 @@ export async function createGoogleDriveFolder(
   const trimmed = name.trim();
   if (!trimmed) {
     throw new Error('Folder name cannot be empty.');
+  }
+
+  const queryParts = [
+    `name = '${escapeDriveQueryValue(trimmed)}'`,
+    ...(parentId ? [`'${escapeDriveQueryValue(parentId)}' in parents`] : []),
+    "mimeType = 'application/vnd.google-apps.folder'",
+    'trashed = false',
+  ];
+  const searchParams = new URLSearchParams({
+    q: queryParts.join(' and '),
+    fields: 'files(id,name,parents)',
+    pageSize: '1',
+    supportsAllDrives: 'true',
+    includeItemsFromAllDrives: 'true',
+  });
+  const searchRes = await fetchWithBackoff(
+    `https://www.googleapis.com/drive/v3/files?${searchParams.toString()}`,
+    {
+      method: 'GET',
+      headers: {
+        Authorization: 'Bearer ' + accessToken,
+        Accept: 'application/json',
+      },
+    },
+    { maxRetries: 2, label: 'createGoogleDriveFolder:lookup' }
+  );
+  if (!searchRes.ok) {
+    throw await createDriveApiError(
+      searchRes,
+      `Folder lookup failed (${searchRes.status}): ${searchRes.statusText}`
+    );
+  }
+  const searchData = await searchRes.json().catch(() => ({}));
+  const existing = Array.isArray(searchData?.files) ? searchData.files[0] : undefined;
+  if (existing?.id) {
+    return {
+      id: existing.id,
+      name: existing.name || trimmed,
+      parentId: existing.parents?.[0] ?? parentId,
+      isGoogleDriveFolder: true,
+    };
   }
 
   const body: Record<string, any> = {
@@ -424,8 +496,10 @@ export async function createGoogleDriveFolder(
   );
 
   if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err?.error?.message || `Folder creation failed (${res.status}): ${res.statusText}`);
+    throw await createDriveApiError(
+      res,
+      `Folder creation failed (${res.status}): ${res.statusText}`
+    );
   }
 
   const item = await res.json();
@@ -472,18 +546,16 @@ export async function moveDriveFileToFolderUnlocked(
   );
 
   if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    const rawMsg: string = err?.error?.message || `Move failed (${res.status}): ${res.statusText}`;
-    const reason: string = err?.error?.errors?.[0]?.reason || '';
-    const message =
-      reason === 'cannotMoveItemOutOfSharedDrive' ||
-      rawMsg.toLowerCase().includes('shared drive') ||
-      rawMsg.toLowerCase().includes('team drive')
-        ? 'Cannot move this file out of its Shared Drive into another drive or My Drive Root. Select a folder inside the same Shared Drive.'
-        : rawMsg;
-    const moveErr = new Error(message) as Error & { status?: number };
-    moveErr.status = res.status;
-    throw moveErr;
+    throw await createDriveApiError(
+      res,
+      `Move failed (${res.status}): ${res.statusText}`,
+      (rawMsg, reason) =>
+        reason === 'cannotMoveItemOutOfSharedDrive' ||
+        rawMsg.toLowerCase().includes('shared drive') ||
+        rawMsg.toLowerCase().includes('team drive')
+          ? 'Cannot move this file out of its Shared Drive into another drive or My Drive Root. Select a folder inside the same Shared Drive.'
+          : rawMsg
+    );
   }
 
   const data = await res.json();
@@ -554,7 +626,7 @@ export interface UndoMoveResult {
   alreadyRestored: MoveLogEntry[];
   drifted: UndoMoveDrift[];
   cleanupFailed: Array<{ entry: MoveLogEntry; error: string }>;
-  failed: Array<{ entry: MoveLogEntry; error: string }>;
+  failed: Array<{ entry: MoveLogEntry; error: string; status?: number; reason?: string }>;
   updatedParents: Record<string, string[]>;
   skippedLocal: MoveLogEntry[];
   busy?: boolean;
@@ -651,8 +723,10 @@ export async function getDriveFileParents(
     { maxRetries: 2, label: 'getDriveFileParents' }
   );
   if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    const e=new Error(err?.error?.message||`Failed to inspect current file location (${res.status}): ${res.statusText}`) as Error&{status?:number};e.status=res.status;throw e;
+    throw await createDriveApiError(
+      res,
+      `Failed to inspect current file location (${res.status}): ${res.statusText}`
+    );
   }
   const data = await res.json().catch(() => ({}));
   return normalizeParents(data?.parents);
@@ -662,7 +736,7 @@ export interface DriveFileMetadata { id:string; parents:string[]; modifiedTime?:
 export async function getDriveFileMetadata(accessToken:string,fileId:string):Promise<DriveFileMetadata>{
   const safeId=encodeURIComponent(fileId);
   const res=await fetchWithBackoff(`https://www.googleapis.com/drive/v3/files/${safeId}?supportsAllDrives=true&fields=id,parents,modifiedTime`,{method:'GET',headers:{Authorization:'Bearer '+accessToken,Accept:'application/json'}},{maxRetries:2,label:'getDriveFileMetadata'});
-  if(!res.ok){const err=await res.json().catch(()=>({}));const e=new Error(err?.error?.message||`Failed to inspect current Drive metadata (${res.status}): ${res.statusText}`) as Error&{status?:number};e.status=res.status;throw e;}
+  if(!res.ok){throw await createDriveApiError(res,`Failed to inspect current Drive metadata (${res.status}): ${res.statusText}`);}
   const data=await res.json().catch(()=>({}));
   return {id:data?.id||fileId,parents:normalizeParents(data?.parents),...(typeof data?.modifiedTime==='string'?{modifiedTime:data.modifiedTime}:{})};
 }
@@ -707,6 +781,8 @@ export async function undoLastMove(accessToken: string): Promise<UndoMoveResult>
           result.failed.push({
             entry,
             error: 'Not connected to Google Drive.',
+            status: 401,
+            reason: 'authError',
           });
           continue;
         }
@@ -727,6 +803,8 @@ export async function undoLastMove(accessToken: string): Promise<UndoMoveResult>
           result.failed.push({
             entry,
             error: err?.message || 'Could not read current Drive parents before Undo.',
+            ...(typeof err?.status === 'number' ? { status: err.status } : {}),
+            ...(typeof err?.reason === 'string' && err.reason ? { reason: err.reason } : {}),
           });
           continue;
         }
@@ -808,10 +886,10 @@ export async function undoLastMove(accessToken: string): Promise<UndoMoveResult>
           );
 
           if (!res.ok) {
-            const err = await res.json().catch(() => ({}));
-            const rawMsg: string =
-              err?.error?.message || `Undo move failed (${res.status}): ${res.statusText}`;
-            const e=new Error(rawMsg) as Error&{status?:number};e.status=res.status;throw e;
+            throw await createDriveApiError(
+              res,
+              `Undo move failed (${res.status}): ${res.statusText}`
+            );
           }
 
           const data = await res.json().catch(() => ({}));
@@ -820,6 +898,8 @@ export async function undoLastMove(accessToken: string): Promise<UndoMoveResult>
           result.failed.push({
             entry,
             error: err?.message || 'Failed to undo move',
+            ...(typeof err?.status === 'number' ? { status: err.status } : {}),
+            ...(typeof err?.reason === 'string' && err.reason ? { reason: err.reason } : {}),
           });
           continue;
         }
@@ -854,57 +934,59 @@ export async function undoLastMove(accessToken: string): Promise<UndoMoveResult>
 }
 
 /**
- * List Shared Drives (Google Workspace)
+ * List Shared Drives (Google Workspace).
+ * Propagates auth, HTTP, and abort/network errors to the caller; returns [] only
+ * when the API returns an empty list (or no access token was passed).
  */
 export async function listSharedDrives(
-  accessToken: string
+  accessToken: string,
+  options: { signal?: AbortSignal } = {}
 ): Promise<SharedDriveInfo[]> {
   if (!accessToken) return [];
 
-  try {
-    const drives: SharedDriveInfo[] = [];
-    let pageToken: string | undefined;
-    const seenPageTokens = new Set<string>();
+  const drives: SharedDriveInfo[] = [];
+  let pageToken: string | undefined;
+  const seenPageTokens = new Set<string>();
 
-    do {
-      const params = new URLSearchParams({
-        pageSize: '100',
-        fields: 'nextPageToken,drives(id,name)',
-      });
-      if (pageToken) params.set('pageToken', pageToken);
+  do {
+    const params = new URLSearchParams({
+      pageSize: '100',
+      fields: 'nextPageToken,drives(id,name)',
+    });
+    if (pageToken) params.set('pageToken', pageToken);
 
-      const response = await fetchWithBackoff(
-        `https://www.googleapis.com/drive/v3/drives?${params.toString()}`,
-        {
-          headers: { Authorization: 'Bearer ' + accessToken },
-        },
-        { maxRetries: 2, label: 'listSharedDrives' }
+    const response = await fetchWithBackoff(
+      `https://www.googleapis.com/drive/v3/drives?${params.toString()}`,
+      {
+        headers: { Authorization: 'Bearer ' + accessToken },
+        signal: options.signal,
+      },
+      { maxRetries: 2, label: 'listSharedDrives' }
+    );
+
+    if (!response.ok) {
+      throw await createDriveApiError(
+        response,
+        `Shared Drive listing failed (${response.status}): ${response.statusText}`
       );
+    }
 
-      if (!response.ok) {
-        throw new Error(`Shared Drive listing failed (${response.status}): ${response.statusText}`);
-      }
+    const data = await response.json();
+    drives.push(...(data.drives || []).map((drive: any) => ({
+      id: drive.id,
+      name: drive.name || 'Shared Drive',
+    })));
 
-      const data = await response.json();
-      drives.push(...(data.drives || []).map((drive: any) => ({
-        id: drive.id,
-        name: drive.name || 'Shared Drive',
-      })));
+    pageToken = typeof data.nextPageToken === 'string' && data.nextPageToken
+      ? data.nextPageToken
+      : undefined;
+    if (pageToken && seenPageTokens.has(pageToken)) {
+      throw new Error('Google Drive returned a repeated Shared Drive page token.');
+    }
+    if (pageToken) seenPageTokens.add(pageToken);
+  } while (pageToken);
 
-      pageToken = typeof data.nextPageToken === 'string' && data.nextPageToken
-        ? data.nextPageToken
-        : undefined;
-      if (pageToken && seenPageTokens.has(pageToken)) {
-        throw new Error('Google Drive returned a repeated Shared Drive page token.');
-      }
-      if (pageToken) seenPageTokens.add(pageToken);
-    } while (pageToken);
-
-    return drives;
-  } catch (err) {
-    console.warn('Failed to fetch shared drives:', err);
-    return [];
-  }
+  return drives;
 }
 
 /**
@@ -960,8 +1042,7 @@ export async function uploadFileToDrive(
   );
 
   if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err?.error?.message || `Upload failed: ${res.statusText}`);
+    throw await createDriveApiError(res, `Upload failed (${res.status}): ${res.statusText}`);
   }
 
   const item = await res.json();
@@ -1030,8 +1111,10 @@ export async function downloadDriveFileBytes(
   );
 
   if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err?.error?.message || `Download failed (${res.status}): ${res.statusText}`);
+    throw await createDriveApiError(
+      res,
+      `Download failed (${res.status}): ${res.statusText}`
+    );
   }
 
   const contentType = res.headers.get('Content-Type') || fallbackMime;
@@ -1096,7 +1179,9 @@ export async function toggleStarInDrive(
   );
 
   if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err?.error?.message || `Star update failed (${res.status}): ${res.statusText}`);
+    throw await createDriveApiError(
+      res,
+      `Star update failed (${res.status}): ${res.statusText}`
+    );
   }
 }

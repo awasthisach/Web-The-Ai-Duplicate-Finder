@@ -60,12 +60,21 @@ function persistToken(token: string | null, expiresInSeconds?: number, userUid?:
 }
 
 /**
- * Returns true when an error message indicates an expired, revoked, or invalid
- * Google OAuth 2 access token (HTTP 401 / unauthenticated).
+ * Returns true when an error object has HTTP status 401 or an error message
+ * indicates an expired, revoked, or invalid Google OAuth 2 access token.
  */
-export function isAuthExpiredError(message: string | undefined | null): boolean {
-  if (!message) return false;
-  const lower = message.toLowerCase();
+export function isAuthExpiredError(errorOrMessage: unknown): boolean {
+  if (!errorOrMessage) return false;
+  if (typeof errorOrMessage === 'object') {
+    const status = (errorOrMessage as { status?: unknown }).status;
+    if (typeof status === 'number') {
+      return status === 401;
+    }
+    const message = (errorOrMessage as { message?: unknown }).message;
+    return typeof message === 'string' ? isAuthExpiredError(message) : false;
+  }
+  if (typeof errorOrMessage !== 'string') return false;
+  const lower = errorOrMessage.toLowerCase();
   return (
     lower.includes('401') ||
     lower.includes('invalid authentication credentials') ||
@@ -492,4 +501,53 @@ export const ensureValidToken = async (
   } catch {
     return null;
   }
+};
+
+let silentRefreshPromise: Promise<string | null> | null = null;
+
+/**
+ * Clears any stale cached access token and attempts a single silent GIS token
+ * request (`prompt: ''`). Deduplicates concurrent calls and returns null if
+ * refresh fails or the returned account does not match the active Firebase user.
+ */
+export const refreshAccessTokenSilently = async (
+  clientId?: string
+): Promise<string | null> => {
+  if (silentRefreshPromise) {
+    return silentRefreshPromise;
+  }
+  persistToken(null);
+  const cid = clientId || (firebaseConfig as any).oAuthClientId;
+  if (!cid || typeof window === 'undefined') {
+    return null;
+  }
+  const google = (window as any).google;
+  if (!google?.accounts?.oauth2) {
+    return null;
+  }
+  silentRefreshPromise = (async () => {
+    try {
+      const res = await requestGsiToken(cid, '');
+      await waitForAuthStateReady();
+      const currentUser = auth.currentUser;
+      if (
+        !isTokenUsableForAuth(
+          cachedTokenUid,
+          currentUser?.uid ?? null,
+          cachedTokenEmail,
+          currentUser?.email ?? null
+        )
+      ) {
+        persistToken(null);
+        return null;
+      }
+      return res.accessToken;
+    } catch {
+      persistToken(null);
+      return null;
+    } finally {
+      silentRefreshPromise = null;
+    }
+  })();
+  return silentRefreshPromise;
 };

@@ -34,20 +34,29 @@ describe('Google Drive mutation safety', () => {
   });
 
   it('does not replay folder creation after a transient server failure', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(
-      new Response(
-        JSON.stringify({ error: { message: 'Temporary Drive outage' } }),
-        { status: 503, statusText: 'Service Unavailable' }
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ files: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
       )
-    );
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ error: { message: 'Temporary Drive outage' } }),
+          { status: 503, statusText: 'Service Unavailable' }
+        )
+      );
     vi.stubGlobal('fetch', fetchMock);
 
     await expect(
       createGoogleDriveFolder('test-token', 'Disposable integration-test folder')
     ).rejects.toThrow('Temporary Drive outage');
 
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [url, init] = fetchMock.mock.calls[0];
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[0][1].method).toBe('GET');
+    const [url, init] = fetchMock.mock.calls[1];
     expect(String(url)).toContain('/drive/v3/files?');
     expect(init.method).toBe('POST');
     expect(init.headers.Authorization).toBe('Bearer test-token');
