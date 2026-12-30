@@ -9,7 +9,7 @@ import {
   isLegacyBase64VaultRecord,
   migrateVaultNoteToV2,
   needsVaultKdfUpgrade,
-  upgradeVaultRecordKdfWithReadback,
+  upgradeVaultRecordKdf,
 } from '../lib/vaultMigration';
 import { createUniqueId } from '../lib/uniqueId';
 
@@ -17,8 +17,10 @@ interface PrivacyVaultProps {
   vaultFiles: VaultFile[];
   onAddVaultFile: (file: VaultFile) => Promise<void>;
   onDeleteVaultFile: (id: string) => Promise<void>;
-  onUpdateVaultFile: (file: VaultFile, options?: { skipToast?: boolean }) => Promise<void>;
-  onReadVaultFile: (id: string) => Promise<VaultFile | null>;
+  onUpdateVaultFile: (
+    file: VaultFile,
+    options?: { skipToast?: boolean; verifyV2ReadBack?: boolean }
+  ) => Promise<void>;
 }
 
 export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
@@ -26,7 +28,6 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
   onAddVaultFile,
   onDeleteVaultFile,
   onUpdateVaultFile,
-  onReadVaultFile,
 }) => {
   const [noteTitle, setNoteTitle] = useState('');
   const [noteContent, setNoteContent] = useState('');
@@ -175,16 +176,12 @@ export const PrivacyVault: React.FC<PrivacyVaultProps> = ({
       }
 
       // Upgrade v1 KDF/cipher records (310,000 iterations) to v2 (600,000 iterations) on unlock.
-      // Single read-back verification lives in upgradeVaultRecordKdfWithReadback (no double read in commitVaultFiles).
+      // Single read-back runs inside handleUpdateVaultFile (commitVaultUpdateWithReadback)
+      // BEFORE React/in-memory vault state is updated (FIX 1, option a).
       if (needsVaultKdfUpgrade(vf)) {
         try {
-          await upgradeVaultRecordKdfWithReadback({
-            record: vf,
-            decryptedRawPayload: plaintext,
-            passphrase: unlockPassphrase,
-            write: next => onUpdateVaultFile(next, { skipToast: true }),
-            readBack: onReadVaultFile,
-          });
+          const upgraded = await upgradeVaultRecordKdf(vf, plaintext, unlockPassphrase);
+          await onUpdateVaultFile(upgraded, { skipToast: true, verifyV2ReadBack: true });
           setVaultNotice('Vault record upgraded to PBKDF2-SHA256 (600,000 iterations, v2).');
         } catch (upgradeErr: any) {
           setVaultNotice(

@@ -11,6 +11,7 @@ import {
 } from '../vaultCrypto';
 import { startVaultAutoLockTimer } from '../vaultAutoLock';
 import {
+  commitVaultUpdateWithReadback,
   getVaultUpdateToastMessage,
   isLegacyBase64VaultRecord,
   needsVaultKdfUpgrade,
@@ -330,5 +331,78 @@ describe('Vault KDF v2, auto-lock, legacy guard, CSP/ONNX manifest, and CI workf
     expect(
       getVaultUpdateToastMessage({ formatVersion: undefined }, { formatVersion: undefined })
     ).toBe('Vault note saved.');
+  });
+
+  it('keeps UI vault state on the v1 record when write or read-back fails (FIX 1)', async () => {
+    const v1Record = await encryptLegacyV1Record('ui state secret', 'correct-passphrase-12');
+    const upgraded = await upgradeVaultRecordKdf(v1Record, 'ui state secret', 'correct-passphrase-12');
+    let uiVaultState: VaultFile[] = [v1Record];
+    let trackedRevision = 1;
+    const setVaultState = vi.fn((next: VaultFile[]) => {
+      uiVaultState = next;
+    });
+    const onRevisionSaved = vi.fn((rev: number) => {
+      trackedRevision = rev;
+    });
+
+    // Write failure: setter never called, UI still holds v1, revision unchanged.
+    await expect(
+      commitVaultUpdateWithReadback({
+        currentList: uiVaultState,
+        updatedFile: upgraded,
+        saveList: async () => {
+          throw new Error('QuotaExceededError');
+        },
+        readBack: async () => upgraded,
+        setVaultState,
+        onRevisionSaved,
+      })
+    ).rejects.toThrow('QuotaExceededError');
+    expect(setVaultState).not.toHaveBeenCalled();
+    expect(uiVaultState).toEqual([v1Record]);
+    expect(trackedRevision).toBe(1);
+
+    // Read-back mismatch after write: revision updates, setter NEVER called, UI still holds v1.
+    await expect(
+      commitVaultUpdateWithReadback({
+        currentList: uiVaultState,
+        updatedFile: upgraded,
+        saveList: async () => 2,
+        readBack: async () => v1Record,
+        setVaultState,
+        onRevisionSaved,
+      })
+    ).rejects.toThrow('Vault v2 upgrade read-back verification failed; original v1 record kept.');
+    expect(setVaultState).not.toHaveBeenCalled();
+    expect(uiVaultState).toEqual([v1Record]);
+    expect(trackedRevision).toBe(2);
+
+    // Successful write + verified read-back: setter IS called once with v2.
+    await commitVaultUpdateWithReadback({
+      currentList: uiVaultState,
+      updatedFile: upgraded,
+      saveList: async () => 3,
+      readBack: async () => upgraded,
+      setVaultState,
+      onRevisionSaved,
+    });
+    expect(setVaultState).toHaveBeenCalledTimes(1);
+    expect(uiVaultState).toEqual([upgraded]);
+    expect(trackedRevision).toBe(3);
+  });
+
+  it('includes both https://huggingface.co and https://*.hf.co in index.html CSP connect-src (FIX 2)', () => {
+    const indexHtmlPath = join(dirname(fileURLToPath(import.meta.url)), '../../../index.html');
+    const html = readFileSync(indexHtmlPath, 'utf8');
+    const metaMatch = html.match(
+      /<meta\s+[^>]*http-equiv=["']Content-Security-Policy["'][^>]*content=(?:"([^"]+)"|'([^']+)')[^>]*\/?>/i
+    );
+    expect(metaMatch, 'Content-Security-Policy meta tag not found in index.html').not.toBeNull();
+    const csp = metaMatch![1] ?? metaMatch![2];
+    const connectSrcMatch = csp.match(/(?:^|;\s*)connect-src\s+([^;]+)/i);
+    expect(connectSrcMatch, 'connect-src directive not found in CSP').not.toBeNull();
+    const sources = connectSrcMatch![1].trim().split(/\s+/);
+    expect(sources).toContain('https://huggingface.co');
+    expect(sources).toContain('https://*.hf.co');
   });
 });

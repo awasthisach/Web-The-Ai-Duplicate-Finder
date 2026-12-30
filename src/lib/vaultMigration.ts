@@ -147,3 +147,37 @@ export function getVaultUpdateToastMessage(
   }
   return 'Vault note saved.';
 }
+
+/**
+ * Persists a Vault record update and only commits React/in-memory state AFTER
+ * the persisted record is read back and verified (FIX 1, option a).
+ * - If `saveList` or `readBack` fails (or verification fails), `setVaultState`
+ *   is never called so the UI continues displaying the previous v1 record.
+ * - `onRevisionSaved` (optional) records the new IndexedDB revision as soon as
+ *   `saveList` completes so later saves do not hit a stale revision conflict.
+ */
+export async function commitVaultUpdateWithReadback(opts: {
+  currentList: VaultFile[];
+  updatedFile: VaultFile;
+  saveList: (nextList: VaultFile[]) => Promise<number>;
+  readBack: (id: string) => Promise<VaultFile | null | undefined>;
+  setVaultState: (nextList: VaultFile[]) => void;
+  onRevisionSaved?: (nextRevision: number) => void;
+}): Promise<{ previousFile: VaultFile; nextList: VaultFile[]; nextRevision: number }> {
+  const previousFile = opts.currentList.find(file => file.id === opts.updatedFile.id);
+  if (!previousFile) {
+    throw new Error('Vault note no longer exists. Reload the Vault and try again.');
+  }
+  const nextList = opts.currentList.map(file =>
+    file.id === opts.updatedFile.id ? opts.updatedFile : file
+  );
+  const nextRevision = await opts.saveList(nextList);
+  opts.onRevisionSaved?.(nextRevision);
+
+  const persisted = await opts.readBack(opts.updatedFile.id);
+  if (!verifyPersistedVaultV2Record(opts.updatedFile, persisted)) {
+    throw new Error('Vault v2 upgrade read-back verification failed; original v1 record kept.');
+  }
+  opts.setVaultState(nextList);
+  return { previousFile, nextList, nextRevision };
+}

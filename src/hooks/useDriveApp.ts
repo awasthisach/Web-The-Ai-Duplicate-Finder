@@ -58,7 +58,7 @@ import {
 } from '../lib/reliabilityGuards';
 import { createRevisionedStatePersister, RevisionedPersister } from '../lib/idbRevisionCoordinator';
 import { dispatchMountedToast } from '../lib/uiGuards';
-import { getVaultUpdateToastMessage } from '../lib/vaultMigration';
+import { commitVaultUpdateWithReadback, getVaultUpdateToastMessage } from '../lib/vaultMigration';
 
 const LEGACY_LS_FILES = 'drive_app_files_v2';
 const LEGACY_LS_FOLDERS = 'drive_app_folders_v2';
@@ -1485,23 +1485,48 @@ export function useDriveApp() {
     showDriveToast('Vault item removed.');
   };
 
-  const handleReadVaultFile = useCallback(async (id: string): Promise<VaultFile | null> => {
-    const stored = await loadAppStateWithRevision<VaultFile[]>('vault');
-    return stored.value?.find(file => file.id === id) ?? null;
-  }, []);
-
   const handleUpdateVaultFile = async (
     updatedFile: VaultFile,
-    options?: { skipToast?: boolean }
+    options?: { skipToast?: boolean; verifyV2ReadBack?: boolean }
   ): Promise<void> => {
     let previousFile: VaultFile | undefined;
-    await commitVaultFiles(current => {
-      previousFile = current.find(file => file.id === updatedFile.id);
-      if (!previousFile) {
-        throw new Error('Vault note no longer exists. Reload the Vault and try again.');
-      }
-      return current.map(file => file.id === updatedFile.id ? updatedFile : file);
-    });
+    if (options?.verifyV2ReadBack) {
+      const operation = vaultMutationQueueRef.current.then(async () => {
+        if (!vaultHydrated) {
+          throw new Error(vaultHydrationFailed
+            ? 'Saved Vault notes could not be loaded. Reload the app before changing Vault data.'
+            : 'Vault is still loading saved notes. Please wait a moment and try again.');
+        }
+        const result = await commitVaultUpdateWithReadback({
+          currentList: vaultFilesRef.current,
+          updatedFile,
+          saveList: nextList =>
+            saveAppStateIfRevision('vault', nextList, vaultRevisionRef.current),
+          readBack: async id => {
+            const stored = await loadAppStateWithRevision<VaultFile[]>('vault');
+            return stored.value?.find(file => file.id === id) ?? null;
+          },
+          onRevisionSaved: nextRevision => {
+            vaultRevisionRef.current = nextRevision;
+          },
+          setVaultState: nextList => {
+            vaultFilesRef.current = nextList;
+            setVaultFiles(nextList);
+          },
+        });
+        previousFile = result.previousFile;
+      });
+      vaultMutationQueueRef.current = operation.catch(() => undefined);
+      await operation;
+    } else {
+      await commitVaultFiles(current => {
+        previousFile = current.find(file => file.id === updatedFile.id);
+        if (!previousFile) {
+          throw new Error('Vault note no longer exists. Reload the Vault and try again.');
+        }
+        return current.map(file => file.id === updatedFile.id ? updatedFile : file);
+      });
+    }
     if (!options?.skipToast) {
       showDriveToast(getVaultUpdateToastMessage(previousFile, updatedFile));
     }
@@ -1575,7 +1600,6 @@ export function useDriveApp() {
     handleAddVaultFile,
     handleDeleteVaultFile,
     handleUpdateVaultFile,
-    handleReadVaultFile,
     ensureValidToken,
     getAccessToken,
   };
