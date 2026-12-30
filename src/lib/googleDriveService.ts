@@ -226,7 +226,9 @@ export async function fetchGoogleDriveData(
       const msg =
         errJson?.error?.message ||
         `Google Drive API error (${response.status}): ${response.statusText}`;
-      throw new Error(msg);
+      const apiErr = new Error(msg) as Error & { status?: number };
+      apiErr.status = response.status;
+      throw apiErr;
     }
 
     const data = await response.json();
@@ -341,9 +343,11 @@ export async function fetchGoogleDriveFolders(
 
     if (!res.ok) {
       const errJson = await res.json().catch(() => ({}));
-      throw new Error(
+      const apiErr = new Error(
         errJson?.error?.message || `Failed to load folders (${res.status}): ${res.statusText}`
-      );
+      ) as Error & { status?: number };
+      apiErr.status = res.status;
+      throw apiErr;
     }
 
     const data = await res.json();
@@ -441,12 +445,11 @@ export async function createGoogleDriveFolder(
  * Move a file on Google Drive using addParents / removeParents.
  * Returns the authoritative parents list returned by Drive.
  */
-export async function moveDriveFileToFolderUnlocked(
+export async function moveDriveFileToFolder(
   accessToken: string,
   fileId: string,
   newParentId: string,
-  oldParents: string[] = [],
-  ifMatch?: string
+  oldParents: string[] = []
 ): Promise<{ id: string; parents: string[] }> {
   const safeId = encodeURIComponent(fileId);
   const toRemove = oldParents.filter(pid => pid && pid !== newParentId);
@@ -466,7 +469,6 @@ export async function moveDriveFileToFolderUnlocked(
       headers: {
         Authorization: 'Bearer ' + accessToken,
         'Content-Type': 'application/json',
-        ...(ifMatch ? { 'If-Match': ifMatch } : {}),
       },
       body: JSON.stringify({}),
     },
@@ -495,8 +497,14 @@ export async function moveDriveFileToFolderUnlocked(
   };
 }
 
-export async function moveDriveFileToFolder(accessToken:string,fileId:string,newParentId:string,oldParents:string[]=[]):Promise<{id:string;parents:string[]}>{
-  return runWithUndoLock(()=>moveDriveFileToFolderUnlocked(accessToken,fileId,newParentId,oldParents),()=>{const e=new Error('Another Move/Undo operation is already in progress.') as Error&{busy?:boolean};e.busy=true;throw e});
+export interface MoveWithLogOptions {
+  batchId: string;
+  fileId: string;
+  fileName: string;
+  newParentId: string;
+  oldParents?: string[];
+  expectedModifiedTime?: string;
+  timestamp?: string;
 }
 
 export interface MoveWithLogResult {
@@ -506,42 +514,231 @@ export interface MoveWithLogResult {
   logWarning?: string;
 }
 
+export interface MoveBatchWithLogResult {
+  busy?: boolean;
+  locksUnavailable?: boolean;
+  moved: MoveWithLogResult[];
+  failed: Array<{ fileId: string; fileName: string; error: Error & { status?: number; walBlocked?: boolean; pendingRetained?: boolean; conflict?: boolean } }>;
+  walBlockedCount: number;
+  pendingRetainedCount: number;
+  conflictCount: number;
+  logWarningCount: number;
+  authExpiredError: (Error & { status?: number }) | null;
+}
+
 function isDefiniteRejectedMoveError(err: unknown): boolean {
   const status = (err as { status?: unknown } | null)?.status;
   return typeof status === 'number' && status >= 400 && status < 500 && status !== 408;
 }
 
+function isAuthErrorObject(err: unknown): boolean {
+  const status = (err as { status?: unknown } | null)?.status;
+  if (status === 401) return true;
+  const msg = String((err as { message?: unknown } | null)?.message || '').toLowerCase();
+  return (
+    msg.includes('401') ||
+    msg.includes('invalid authentication credentials') ||
+    msg.includes('expected oauth 2 access token') ||
+    msg.includes('unauthenticated') ||
+    msg.includes('unauthorized') ||
+    msg.includes('session expired') ||
+    msg.includes('sign in expired')
+  );
+}
+
 /**
- * Write-ahead logged Drive Move:
- * 1. Persists a `pending` moveLog record BEFORE mutating Google Drive. If that fails,
- *    no Drive PATCH is sent (fail-closed so Undo history is never silently lost).
- * 2. Calls `moveDriveFileToFolder`. Removes the `pending` record ONLY on definite 4xx
- *    rejections (excluding 408 timeout). Ambiguous network/timeout/5xx errors retain the
- *    `pending` record so Undo can reconcile against live Drive parents.
- * 3. Promotes the record to `committed` with authoritative `actualParents`. If that
- *    IndexedDB update fails after the remote move succeeded, surfaces `logWarning`
- *    while preserving the `pending` record for drift-safe reconciliation on Undo.
+ * Internal unlocked core — callers MUST hold `runWithUndoLock`.
+ * Sequence:
+ * 1. Fetch live Drive metadata (`parents`, `modifiedTime`). Fails closed on GET error.
+ * 2. Validate expected snapshot (`oldParents` and/or `expectedModifiedTime` when supplied).
+ * 3. Persist `pending` WAL record with authoritative live `fromParents` BEFORE PATCH.
+ * 4. PATCH Drive. Remove `pending` only on definite 4xx (excluding 408 timeout).
+ * 5. Promote WAL record to `committed` with authoritative `actualParents`.
  */
-async function moveDriveFileWithLogUnlocked(accessToken:string,opts:{batchId:string;fileId:string;fileName:string;newParentId:string;oldParents?:string[];expectedModifiedTime?:string;timestamp?:string}):Promise<MoveWithLogResult>{
-  const fromParents=normalizeParents(opts.oldParents), timestamp=opts.timestamp||new Date().toISOString();
-  const authoritative=await getDriveFileMetadata(accessToken,opts.fileId);
-  if(opts.oldParents!==undefined&&!parentSetsEqual(authoritative.parents,fromParents)){const e=new Error('Move conflict: the file location changed remotely. Reload before moving it again.') as Error&{conflict?:boolean};e.conflict=true;throw e;}
-  if(opts.expectedModifiedTime&&authoritative.modifiedTime&&authoritative.modifiedTime!==opts.expectedModifiedTime){const e=new Error('Move conflict: the file changed remotely. Reload before moving it again.') as Error&{conflict?:boolean};e.conflict=true;throw e;}
-  let pending:MoveLogEntry;
-  try{[pending]=await addMoveLogEntries([{batchId:opts.batchId,fileId:opts.fileId,fileName:opts.fileName,fromParents:authoritative.parents,toParentId:opts.newParentId,status:'pending',timestamp,isGoogleDriveItem:true}]);}
-  catch(walErr:any){const e=new Error(`Move blocked before contacting Google Drive (local Undo log write failed): ${walErr?.message||'Storage error'}`) as Error&{walBlocked?:boolean};e.walBlocked=true;throw e;}
-  let moved:{id:string;parents:string[]};
-  try{moved=await moveDriveFileToFolderUnlocked(accessToken,opts.fileId,opts.newParentId,authoritative.parents,authoritative.etag);}
-  catch(err){if(isDefiniteRejectedMoveError(err)&&typeof pending?.id==='number')await removeMoveLogEntries([pending.id]).catch(()=>{});else if(!isDefiniteRejectedMoveError(err)){const w=(err instanceof Error?err:new Error(String(err))) as Error&{pendingRetained?:boolean};w.pendingRetained=true;throw w;}throw err;}
-  const committed:MoveLogEntry={...pending,actualParents:normalizeParents(moved.parents),status:'committed'}; let logWarning:string|undefined;
-  try{await updateMoveLogEntry(committed)}catch(err:any){logWarning=err?.message||'File moved on Drive, but updating the local Undo log failed. The pending entry was kept for safe reconciliation.'}
-  return {id:moved.id,parents:moved.parents,logEntry:logWarning?pending:committed,...(logWarning?{logWarning}:{})};
+async function moveDriveFileWithLogInternal(
+  accessToken: string,
+  opts: MoveWithLogOptions
+): Promise<MoveWithLogResult> {
+  const timestamp = opts.timestamp || new Date().toISOString();
+
+  // 1. Live metadata check BEFORE writing WAL or mutating Drive (prevents TOCTOU drift)
+  const liveMeta = await getDriveFileMetadata(accessToken, opts.fileId);
+  const liveParents = liveMeta.parents;
+
+  // 2. Validate expected snapshot if caller provided one
+  if (opts.oldParents !== undefined) {
+    const expectedParents = normalizeParents(opts.oldParents);
+    if (!parentSetsEqual(liveParents, expectedParents)) {
+      const conflictErr = new Error(
+        `File "${opts.fileName}" was moved externally on Google Drive. Sync before moving again.`
+      ) as Error & { conflict?: boolean };
+      conflictErr.conflict = true;
+      throw conflictErr;
+    }
+  }
+  if (
+    opts.expectedModifiedTime !== undefined &&
+    liveMeta.modifiedTime &&
+    liveMeta.modifiedTime !== opts.expectedModifiedTime
+  ) {
+    const conflictErr = new Error(
+      `File "${opts.fileName}" changed on Google Drive since last sync. Sync before moving again.`
+    ) as Error & { conflict?: boolean };
+    conflictErr.conflict = true;
+    throw conflictErr;
+  }
+
+  // 3. Fail-closed WAL pending write using live authoritative parents
+  let pending: MoveLogEntry;
+  try {
+    [pending] = await addMoveLogEntries([
+      {
+        batchId: opts.batchId,
+        fileId: opts.fileId,
+        fileName: opts.fileName,
+        fromParents: liveParents,
+        toParentId: opts.newParentId,
+        status: 'pending',
+        timestamp,
+        isGoogleDriveItem: true,
+      },
+    ]);
+  } catch (walErr: any) {
+    const blockedErr = new Error(
+      `Move blocked before contacting Google Drive (local Undo log write failed): ${walErr?.message || 'Storage error'}`
+    ) as Error & { walBlocked?: boolean };
+    blockedErr.walBlocked = true;
+    throw blockedErr;
+  }
+
+  // 4. PATCH Drive
+  let moved: { id: string; parents: string[] };
+  try {
+    moved = await moveDriveFileToFolder(
+      accessToken,
+      opts.fileId,
+      opts.newParentId,
+      liveParents
+    );
+  } catch (err) {
+    if (isDefiniteRejectedMoveError(err) && typeof pending?.id === 'number') {
+      await removeMoveLogEntries([pending.id]).catch(() => {
+        // Pending entry stays for live-parent reconciliation on Undo if cleanup also fails
+      });
+    } else if (!isDefiniteRejectedMoveError(err)) {
+      const wrapped = (err instanceof Error ? err : new Error(String(err))) as Error & {
+        pendingRetained?: boolean;
+      };
+      wrapped.pendingRetained = true;
+      throw wrapped;
+    }
+    throw err;
+  }
+
+  // 5. Commit WAL record only after PATCH succeeds
+  const committed: MoveLogEntry = {
+    ...pending,
+    actualParents: normalizeParents(moved.parents),
+    status: 'committed',
+  };
+
+  let logWarning: string | undefined;
+  try {
+    await updateMoveLogEntry(committed);
+  } catch (err: any) {
+    logWarning =
+      err?.message ||
+      'File moved on Drive, but updating the local Undo log failed. The pending entry was kept for safe reconciliation.';
+  }
+
+  return {
+    id: moved.id,
+    parents: moved.parents,
+    logEntry: logWarning ? pending : committed,
+    ...(logWarning ? { logWarning } : {}),
+  };
 }
-export async function moveDriveFileWithLog(accessToken:string,opts:Parameters<typeof moveDriveFileWithLogUnlocked>[1]):Promise<MoveWithLogResult>{
-  return runWithUndoLock(()=>moveDriveFileWithLogUnlocked(accessToken,opts),()=>{const e=new Error('Another Move/Undo operation is already in progress.') as Error&{busy?:boolean};e.busy=true;throw e});
+
+/**
+ * Write-ahead logged Drive Move serialized under the shared Move/Undo lock.
+ */
+export async function moveDriveFileWithLog(
+  accessToken: string,
+  opts: MoveWithLogOptions
+): Promise<MoveWithLogResult> {
+  return runWithUndoLock(
+    () => moveDriveFileWithLogInternal(accessToken, opts),
+    reason => {
+      const locksUnavailable = reason === 'locks_unavailable';
+      const busyErr = new Error(
+        locksUnavailable
+          ? 'Move blocked: this browser does not support Web Locks (navigator.locks) for safe cross-tab locking. Update your browser and try again.'
+          : 'Another tab or action is already running Move or Undo. Please wait and try again.'
+      ) as Error & { busy?: boolean; locksUnavailable?: boolean };
+      busyErr.busy = true;
+      if (locksUnavailable) busyErr.locksUnavailable = true;
+      throw busyErr;
+    }
+  );
 }
-export async function moveDriveFilesWithLog(accessToken:string,entries:Array<Parameters<typeof moveDriveFileWithLogUnlocked>[1]>):Promise<MoveWithLogResult[]>{
-  return runWithUndoLock(async()=>{const results:MoveWithLogResult[]=[];for(const opts of entries)results.push(await moveDriveFileWithLogUnlocked(accessToken,opts));return results;},()=>{const e=new Error('Another Move/Undo operation is already in progress.') as Error&{busy?:boolean};e.busy=true;throw e});
+
+/**
+ * Moves a batch of Drive files atomically with respect to the shared Move/Undo lock
+ * so Undo or another Move cannot interleave mid-batch.
+ */
+export async function moveDriveFilesWithLog(
+  accessToken: string,
+  items: MoveWithLogOptions[]
+): Promise<MoveBatchWithLogResult> {
+  const emptyResult = (busy = false, locksUnavailable = false): MoveBatchWithLogResult => ({
+    ...(busy ? { busy: true } : {}),
+    ...(locksUnavailable ? { locksUnavailable: true } : {}),
+    moved: [],
+    failed: [],
+    walBlockedCount: 0,
+    pendingRetainedCount: 0,
+    conflictCount: 0,
+    logWarningCount: 0,
+    authExpiredError: null,
+  });
+
+  if (items.length === 0) return emptyResult(false, false);
+
+  return runWithUndoLock(
+    async () => {
+      const outcome = emptyResult(false, false);
+      for (const item of items) {
+        try {
+          const res = await moveDriveFileWithLogInternal(accessToken, item);
+          outcome.moved.push(res);
+          if (res.logWarning) {
+            outcome.logWarningCount++;
+          }
+        } catch (rawErr: any) {
+          const err = (rawErr instanceof Error ? rawErr : new Error(String(rawErr))) as Error & {
+            status?: number;
+            walBlocked?: boolean;
+            pendingRetained?: boolean;
+            conflict?: boolean;
+          };
+          outcome.failed.push({ fileId: item.fileId, fileName: item.fileName, error: err });
+          if (isAuthErrorObject(err)) {
+            outcome.authExpiredError = err;
+            break;
+          }
+          if (err.walBlocked) {
+            outcome.walBlockedCount++;
+          } else if (err.conflict) {
+            outcome.conflictCount++;
+          } else if (err.pendingRetained) {
+            outcome.pendingRetainedCount++;
+          }
+        }
+      }
+      return outcome;
+    },
+    reason => emptyResult(true, reason === 'locks_unavailable')
+  );
 }
 
 export interface UndoMoveDrift {
@@ -556,14 +753,23 @@ export interface UndoMoveResult {
   alreadyRestored: MoveLogEntry[];
   drifted: UndoMoveDrift[];
   cleanupFailed: Array<{ entry: MoveLogEntry; error: string }>;
-  failed: Array<{ entry: MoveLogEntry; error: string }>;
+  failed: Array<{ entry: MoveLogEntry; error: string; status?: number }>;
   updatedParents: Record<string, string[]>;
   skippedLocal: MoveLogEntry[];
   busy?: boolean;
+  locksUnavailable?: boolean;
 }
+
+export type UndoLockBusyReason = 'busy' | 'locks_unavailable';
 
 const UNDO_LOCK_NAME = 'drive-semantic-undo-move';
 let undoInFlight = false;
+
+export function isWebLocksSupported(): boolean {
+  const locksApi =
+    typeof navigator !== 'undefined' ? (navigator as any).locks : undefined;
+  return Boolean(locksApi && typeof locksApi.request === 'function');
+}
 
 function normalizeParents(parents?: string[] | null): string[] {
   if (!Array.isArray(parents)) return [];
@@ -580,10 +786,10 @@ function parentSetsEqual(a: string[], b: string[]): boolean {
 
 export async function runWithUndoLock<T>(
   fn: () => Promise<T>,
-  onBusy: () => T
+  onBusy: (reason?: UndoLockBusyReason) => T
 ): Promise<T> {
   if (undoInFlight) {
-    return onBusy();
+    return onBusy('busy');
   }
   const locksApi =
     typeof navigator !== 'undefined' ? (navigator as any).locks : undefined;
@@ -593,7 +799,7 @@ export async function runWithUndoLock<T>(
       { ifAvailable: true },
       async (lock: unknown) => {
         if (!lock || undoInFlight) {
-          return onBusy();
+          return onBusy('busy');
         }
         undoInFlight = true;
         try {
@@ -604,8 +810,9 @@ export async function runWithUndoLock<T>(
       }
     );
   }
+  // Fail closed in browsers lacking Web Locks so cross-tab Move/Undo cannot race.
   if (typeof window !== 'undefined') {
-    return onBusy();
+    return onBusy('locks_unavailable');
   }
   undoInFlight = true;
   try {
@@ -621,7 +828,7 @@ export async function runWithUndoLock<T>(
  */
 export async function dismissMoveLogEntriesLocked(
   ids: number[]
-): Promise<{ dismissed: number; busy?: boolean }> {
+): Promise<{ dismissed: number; busy?: boolean; locksUnavailable?: boolean }> {
   const validIds = ids.filter((id): id is number => typeof id === 'number');
   if (validIds.length === 0) return { dismissed: 0 };
   return runWithUndoLock(
@@ -629,8 +836,55 @@ export async function dismissMoveLogEntriesLocked(
       await removeMoveLogEntries(validIds);
       return { dismissed: validIds.length };
     },
-    () => ({ dismissed: 0, busy: true })
+    reason => ({
+      dismissed: 0,
+      busy: true,
+      ...(reason === 'locks_unavailable' ? { locksUnavailable: true } : {}),
+    })
   );
+}
+
+export interface DriveFileMetadata {
+  id: string;
+  parents: string[];
+  modifiedTime?: string;
+}
+
+/**
+ * Fetches a Drive file's authoritative current parents and modifiedTime (read-only GET with backoff).
+ */
+export async function getDriveFileMetadata(
+  accessToken: string,
+  fileId: string,
+  signal?: AbortSignal
+): Promise<DriveFileMetadata> {
+  const safeId = encodeURIComponent(fileId);
+  const res = await fetchWithBackoff(
+    `https://www.googleapis.com/drive/v3/files/${safeId}?supportsAllDrives=true&fields=id,parents,modifiedTime`,
+    {
+      method: 'GET',
+      headers: {
+        Authorization: 'Bearer ' + accessToken,
+        Accept: 'application/json',
+      },
+      signal,
+    },
+    { maxRetries: 2, label: 'getDriveFileMetadata' }
+  );
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    const apiErr = new Error(
+      err?.error?.message || `Failed to inspect current file location (${res.status}): ${res.statusText}`
+    ) as Error & { status?: number };
+    apiErr.status = res.status;
+    throw apiErr;
+  }
+  const data = await res.json().catch(() => ({}));
+  return {
+    id: typeof data?.id === 'string' && data.id ? data.id : fileId,
+    parents: normalizeParents(data?.parents),
+    modifiedTime: typeof data?.modifiedTime === 'string' && data.modifiedTime ? data.modifiedTime : undefined,
+  };
 }
 
 /**
@@ -638,35 +892,11 @@ export async function dismissMoveLogEntriesLocked(
  */
 export async function getDriveFileParents(
   accessToken: string,
-  fileId: string
+  fileId: string,
+  signal?: AbortSignal
 ): Promise<string[]> {
-  const safeId = encodeURIComponent(fileId);
-  const res = await fetchWithBackoff(
-    `https://www.googleapis.com/drive/v3/files/${safeId}?supportsAllDrives=true&fields=id,parents`,
-    {
-      method: 'GET',
-      headers: {
-        Authorization: 'Bearer ' + accessToken,
-        Accept: 'application/json',
-      },
-    },
-    { maxRetries: 2, label: 'getDriveFileParents' }
-  );
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    const e=new Error(err?.error?.message||`Failed to inspect current file location (${res.status}): ${res.statusText}`) as Error&{status?:number};e.status=res.status;throw e;
-  }
-  const data = await res.json().catch(() => ({}));
-  return normalizeParents(data?.parents);
-}
-
-export interface DriveFileMetadata { id:string; parents:string[]; modifiedTime?:string; etag?:string; }
-export async function getDriveFileMetadata(accessToken:string,fileId:string):Promise<DriveFileMetadata>{
-  const safeId=encodeURIComponent(fileId);
-  const res=await fetchWithBackoff(`https://www.googleapis.com/drive/v3/files/${safeId}?supportsAllDrives=true&fields=id,parents,modifiedTime`,{method:'GET',headers:{Authorization:'Bearer '+accessToken,Accept:'application/json'}},{maxRetries:2,label:'getDriveFileMetadata'});
-  if(!res.ok){const err=await res.json().catch(()=>({}));const e=new Error(err?.error?.message||`Failed to inspect current Drive metadata (${res.status}): ${res.statusText}`) as Error&{status?:number};e.status=res.status;throw e;}
-  const data=await res.json().catch(()=>({})); const etag=res.headers.get('ETag')||res.headers.get('etag')||undefined;
-  return {id:data?.id||fileId,parents:normalizeParents(data?.parents),...(typeof data?.modifiedTime==='string'?{modifiedTime:data.modifiedTime}:{}),...(etag?{etag}:{})};
+  const meta = await getDriveFileMetadata(accessToken, fileId, signal);
+  return meta.parents;
 }
 
 /**
@@ -679,7 +909,7 @@ export async function getDriveFileMetadata(accessToken:string,fileId:string):Pro
  *   falsely report a completed remote Undo as failed.
  */
 export async function undoLastMove(accessToken: string): Promise<UndoMoveResult> {
-  const emptyResult = (busy = false): UndoMoveResult => ({
+  const emptyResult = (busy = false, locksUnavailable = false): UndoMoveResult => ({
     undone: [],
     alreadyRestored: [],
     drifted: [],
@@ -688,6 +918,7 @@ export async function undoLastMove(accessToken: string): Promise<UndoMoveResult>
     updatedParents: {},
     skippedLocal: [],
     ...(busy ? { busy: true } : {}),
+    ...(locksUnavailable ? { locksUnavailable: true } : {}),
   });
 
   return runWithUndoLock(
@@ -729,6 +960,7 @@ export async function undoLastMove(accessToken: string): Promise<UndoMoveResult>
           result.failed.push({
             entry,
             error: err?.message || 'Could not read current Drive parents before Undo.',
+            ...(typeof err?.status === 'number' ? { status: err.status } : {}),
           });
           continue;
         }
@@ -813,7 +1045,9 @@ export async function undoLastMove(accessToken: string): Promise<UndoMoveResult>
             const err = await res.json().catch(() => ({}));
             const rawMsg: string =
               err?.error?.message || `Undo move failed (${res.status}): ${res.statusText}`;
-            const e=new Error(rawMsg) as Error&{status?:number};e.status=res.status;throw e;
+            const patchErr = new Error(rawMsg) as Error & { status?: number };
+            patchErr.status = res.status;
+            throw patchErr;
           }
 
           const data = await res.json().catch(() => ({}));
@@ -822,6 +1056,7 @@ export async function undoLastMove(accessToken: string): Promise<UndoMoveResult>
           result.failed.push({
             entry,
             error: err?.message || 'Failed to undo move',
+            ...(typeof err?.status === 'number' ? { status: err.status } : {}),
           });
           continue;
         }
@@ -851,7 +1086,7 @@ export async function undoLastMove(accessToken: string): Promise<UndoMoveResult>
 
       return result;
     },
-    () => emptyResult(true)
+    reason => emptyResult(true, reason === 'locks_unavailable')
   );
 }
 
@@ -859,7 +1094,8 @@ export async function undoLastMove(accessToken: string): Promise<UndoMoveResult>
  * List Shared Drives (Google Workspace)
  */
 export async function listSharedDrives(
-  accessToken: string
+  accessToken: string,
+  signal?: AbortSignal
 ): Promise<SharedDriveInfo[]> {
   if (!accessToken) return [];
 
@@ -879,12 +1115,17 @@ export async function listSharedDrives(
         `https://www.googleapis.com/drive/v3/drives?${params.toString()}`,
         {
           headers: { Authorization: 'Bearer ' + accessToken },
+          signal,
         },
         { maxRetries: 2, label: 'listSharedDrives' }
       );
 
       if (!response.ok) {
-        throw new Error(`Shared Drive listing failed (${response.status}): ${response.statusText}`);
+        const apiErr = new Error(
+          `Shared Drive listing failed (${response.status}): ${response.statusText}`
+        ) as Error & { status?: number };
+        apiErr.status = response.status;
+        throw apiErr;
       }
 
       const data = await response.json();
@@ -903,7 +1144,10 @@ export async function listSharedDrives(
     } while (pageToken);
 
     return drives;
-  } catch (err) {
+  } catch (err: any) {
+    if (err?.name === 'AbortError' || signal?.aborted) {
+      throw err;
+    }
     console.warn('Failed to fetch shared drives:', err);
     return [];
   }
@@ -993,12 +1237,20 @@ export async function uploadFileToDrive(
   };
 }
 
+export const DEFAULT_MAX_DOWNLOAD_BYTES = 100 * 1024 * 1024;
+
+function formatDownloadLimit(maxBytes: number): string {
+  if (maxBytes >= 1024 * 1024) {
+    return `${Math.round(maxBytes / (1024 * 1024))} MiB`;
+  }
+  return `${maxBytes} bytes`;
+}
+
 /**
  * Download raw bytes for offline pinning.
  * Exports Google Workspace native docs/sheets/slides to readable formats.
+ * Enforces a streaming byte limit (default 100 MiB) to prevent tab OOM crashes.
  */
-export const DEFAULT_MAX_DOWNLOAD_BYTES = 100 * 1024 * 1024;
-
 export async function downloadDriveFileBytes(
   accessToken: string,
   fileId: string,
@@ -1033,39 +1285,60 @@ export async function downloadDriveFileBytes(
 
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    throw new Error(err?.error?.message || `Download failed (${res.status}): ${res.statusText}`);
+    const apiErr = new Error(
+      err?.error?.message || `Download failed (${res.status}): ${res.statusText}`
+    ) as Error & { status?: number };
+    apiErr.status = res.status;
+    throw apiErr;
   }
 
   const contentType = res.headers.get('Content-Type') || fallbackMime;
+  const limitLabel = formatDownloadLimit(maxBytes);
   const contentLength = Number(res.headers.get('Content-Length') || 0);
   if (Number.isFinite(contentLength) && contentLength > maxBytes) {
-    throw new Error(`Download exceeds the offline cache limit of ${Math.round(maxBytes / (1024 * 1024))} MiB.`);
+    if (res.body?.cancel) {
+      await res.body.cancel().catch(() => undefined);
+    }
+    throw new Error(
+      `File is too large for offline storage: download exceeds the offline cache limit of ${limitLabel}.`
+    );
   }
+
   if (!res.body?.getReader) {
     const bytes = await res.arrayBuffer();
     if (bytes.byteLength > maxBytes) {
-      throw new Error(`Download exceeds the offline cache limit of ${Math.round(maxBytes / (1024 * 1024))} MiB.`);
+      throw new Error(
+        `File is too large for offline storage: download exceeds the offline cache limit of ${limitLabel}.`
+      );
     }
     return { bytes, contentType };
   }
+
   const reader = res.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
   try {
     while (true) {
+      if (signal?.aborted) {
+        await reader.cancel().catch(() => undefined);
+        throw new DOMException('The operation was aborted.', 'AbortError');
+      }
       const { done, value } = await reader.read();
       if (done) break;
       if (!value) continue;
       total += value.byteLength;
       if (total > maxBytes) {
-        await reader.cancel();
-        throw new Error(`Download exceeds the offline cache limit of ${Math.round(maxBytes / (1024 * 1024))} MiB.`);
+        await reader.cancel().catch(() => undefined);
+        throw new Error(
+          `File is too large for offline storage: download exceeds the offline cache limit of ${limitLabel}.`
+        );
       }
       chunks.push(value);
     }
   } finally {
     reader.releaseLock();
   }
+
   const bytes = new Uint8Array(total);
   let offset = 0;
   for (const chunk of chunks) {
@@ -1099,6 +1372,10 @@ export async function toggleStarInDrive(
 
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    throw new Error(err?.error?.message || `Star update failed (${res.status}): ${res.statusText}`);
+    const apiErr = new Error(
+      err?.error?.message || `Star update failed (${res.status}): ${res.statusText}`
+    ) as Error & { status?: number };
+    apiErr.status = res.status;
+    throw apiErr;
   }
 }

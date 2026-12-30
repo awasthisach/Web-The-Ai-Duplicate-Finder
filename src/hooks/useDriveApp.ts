@@ -17,16 +17,14 @@ import {
   fetchGoogleDriveFolders,
   getMyDriveRootId,
   createGoogleDriveFolder,
-  moveDriveFileToFolder,
-  moveDriveFileWithLog,
   moveDriveFilesWithLog,
-  getDriveFileMetadata,
   undoLastMove,
   runWithUndoLock,
   dismissMoveLogEntriesLocked,
   uploadFileToDrive,
   toggleStarInDrive,
   downloadDriveFileBytes,
+  getDriveFileMetadata,
   listSharedDrives,
   DriveFileTypeFilter,
   DriveCorpus,
@@ -36,10 +34,9 @@ import { isGoogleWorkspaceNative } from '../lib/duplicateEngine';
 import { computeSha256Hex } from '../lib/vaultCrypto';
 import { getOfflineBlob, saveOfflineBlob, removeOfflineBlob, removeOfflineBlobs } from '../lib/offlineCache';
 import {
-  loadAppState,
+  AppStateConflictError,
   loadAppStateWithRevision,
   saveAppStateIfRevision,
-  saveAppState,
   addMoveLogEntries,
   getLastMoveBatch,
   getMoveLogEntries,
@@ -84,11 +81,9 @@ export function readSavedDriveCorpus(): { corpus: DriveCorpus; sharedDriveId: st
 export function useDriveApp() {
   const [files, setFiles] = useState<DriveFile[]>(INITIAL_DEMO_FILES);
   const [folders, setFolders] = useState<FolderItem[]>(INITIAL_FOLDERS);
-  useEffect(()=>{filesRef.current=files},[files]);
   const [vaultFiles, setVaultFiles] = useState<VaultFile[]>([]);
   const vaultFilesRef = useRef<VaultFile[]>([]);
   const vaultMutationQueueRef = useRef<Promise<void>>(Promise.resolve());
-  const syncGenerationRef=useRef(0); const syncAbortRef=useRef<AbortController|null>(null); const mountedRef=useRef(true); const filesRef=useRef<DriveFile[]>(INITIAL_DEMO_FILES); const offlineAbortControllersRef=useRef(new Map<string,AbortController>()); const vaultRevisionRef=useRef(0); const filesRevisionRef=useRef(0);
   const [dbHydrated, setDbHydrated] = useState<boolean>(false);
   const [vaultHydrated, setVaultHydrated] = useState<boolean>(false);
   const [vaultHydrationFailed, setVaultHydrationFailed] = useState<boolean>(false);
@@ -134,6 +129,18 @@ export function useDriveApp() {
   });
 
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef<boolean>(true);
+  const syncGenerationRef = useRef<number>(0);
+  const syncAbortRef = useRef<AbortController | null>(null);
+  const offlinePinControllersRef = useRef<Map<string, AbortController>>(new Map());
+  const filesRef = useRef<DriveFile[]>(INITIAL_DEMO_FILES);
+  const filesRevisionRef = useRef<number>(0);
+  const foldersRevisionRef = useRef<number>(0);
+  const vaultRevisionRef = useRef<number>(0);
+  const filesPersistQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const foldersPersistQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const filesConflictWarnedRef = useRef<boolean>(false);
+  const foldersConflictWarnedRef = useRef<boolean>(false);
   const syncFnRef = useRef<
     (
       fileType?: DriveFileTypeFilter,
@@ -143,48 +150,89 @@ export function useDriveApp() {
     ) => Promise<void>
   >(async () => {});
 
+  useEffect(() => {
+    filesRef.current = files;
+  }, [files]);
+
+  const invalidatePendingSync = useCallback(() => {
+    syncGenerationRef.current += 1;
+    if (syncAbortRef.current) {
+      syncAbortRef.current.abort();
+      syncAbortRef.current = null;
+    }
+  }, []);
+
+  const abortAllOfflinePins = useCallback(() => {
+    for (const controller of offlinePinControllersRef.current.values()) {
+      controller.abort();
+    }
+    offlinePinControllersRef.current.clear();
+  }, []);
+
   const showDriveToast = useCallback((msg: string) => {
+    if (!mountedRef.current) return;
     setDriveNotification(msg);
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     toastTimerRef.current = setTimeout(() => {
-      setDriveNotification(prev => (prev === msg ? null : prev));
+      if (mountedRef.current) {
+        setDriveNotification(prev => (prev === msg ? null : prev));
+      }
     }, 4500);
   }, []);
 
-  useEffect(()=>()=>{mountedRef.current=false;syncGenerationRef.current+=1;syncAbortRef.current?.abort();for(const c of offlineAbortControllersRef.current.values())c.abort();offlineAbortControllersRef.current.clear();if(toastTimerRef.current)clearTimeout(toastTimerRef.current)},[]);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      invalidatePendingSync();
+      abortAllOfflinePins();
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, [abortAllOfflinePins, invalidatePendingSync]);
 
   // Hydrate persisted state from IndexedDB (with one-time legacy localStorage migration)
   useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
-        const [dbFilesState, dbFolders, dbVaultState] = await Promise.all([
+        const [dbFilesState, dbFoldersState, dbVaultState] = await Promise.all([
           loadAppStateWithRevision<DriveFile[]>('files'),
-          loadAppState<FolderItem[]>('folders'),
+          loadAppStateWithRevision<FolderItem[]>('folders'),
           loadAppStateWithRevision<VaultFile[]>('vault'),
         ]);
         if (cancelled) return;
-        filesRevisionRef.current = dbFilesState.revision;
-        vaultRevisionRef.current = dbVaultState.revision;
 
         let filesToHydrate = dbFilesState.value;
+        filesRevisionRef.current = dbFilesState.revision;
         if (!filesToHydrate) {
           let legacy: string | null = null;
           try { legacy = localStorage.getItem(LEGACY_LS_FILES); } catch {}
           if (legacy) {
             try { filesToHydrate = JSON.parse(legacy) as DriveFile[]; } catch {}
             if (filesToHydrate) {
-              await saveAppState('files', filesToHydrate);
-              try { localStorage.removeItem(LEGACY_LS_FILES); } catch {}
+              try {
+                filesRevisionRef.current = await saveAppStateIfRevision('files', filesToHydrate, dbFilesState.revision);
+                try { localStorage.removeItem(LEGACY_LS_FILES); } catch {}
+              } catch (migErr) {
+                if (migErr instanceof AppStateConflictError) {
+                  const latest = await loadAppStateWithRevision<DriveFile[]>('files');
+                  filesToHydrate = latest.value;
+                  filesRevisionRef.current = latest.revision;
+                } else {
+                  throw migErr;
+                }
+              }
             }
           }
         }
         const verifiedFiles = await validateOfflineFlags(filesToHydrate || INITIAL_DEMO_FILES);
         if (cancelled) return;
+        filesRef.current = verifiedFiles;
         setFiles(verifiedFiles);
 
-        if (dbFolders) {
-          setFolders(dbFolders);
+        foldersRevisionRef.current = dbFoldersState.revision;
+        if (dbFoldersState.value) {
+          setFolders(dbFoldersState.value);
         } else {
           let legacy: string | null = null;
           try { legacy = localStorage.getItem(LEGACY_LS_FOLDERS); } catch {}
@@ -192,13 +240,24 @@ export function useDriveApp() {
             let legacyFolders: FolderItem[] | null = null;
             try { legacyFolders = JSON.parse(legacy) as FolderItem[]; } catch {}
             if (legacyFolders) {
-              await saveAppState('folders', legacyFolders);
-              setFolders(legacyFolders);
-              try { localStorage.removeItem(LEGACY_LS_FOLDERS); } catch {}
+              try {
+                foldersRevisionRef.current = await saveAppStateIfRevision('folders', legacyFolders, dbFoldersState.revision);
+                setFolders(legacyFolders);
+                try { localStorage.removeItem(LEGACY_LS_FOLDERS); } catch {}
+              } catch (migErr) {
+                if (migErr instanceof AppStateConflictError) {
+                  const latest = await loadAppStateWithRevision<FolderItem[]>('folders');
+                  if (latest.value) setFolders(latest.value);
+                  foldersRevisionRef.current = latest.revision;
+                } else {
+                  throw migErr;
+                }
+              }
             }
           }
         }
 
+        vaultRevisionRef.current = dbVaultState.revision;
         if (dbVaultState.value) {
           vaultFilesRef.current = dbVaultState.value;
           setVaultFiles(dbVaultState.value);
@@ -210,10 +269,23 @@ export function useDriveApp() {
             try { legacyVault = JSON.parse(legacy) as VaultFile[]; } catch {}
             if (legacyVault) {
               // Commit the migrated records before deleting the only legacy copy.
-              await saveAppState('vault', legacyVault);
-              vaultFilesRef.current = legacyVault;
-              setVaultFiles(legacyVault);
-              try { localStorage.removeItem(LEGACY_LS_VAULT); } catch {}
+              try {
+                vaultRevisionRef.current = await saveAppStateIfRevision('vault', legacyVault, dbVaultState.revision);
+                vaultFilesRef.current = legacyVault;
+                setVaultFiles(legacyVault);
+                try { localStorage.removeItem(LEGACY_LS_VAULT); } catch {}
+              } catch (migErr) {
+                if (migErr instanceof AppStateConflictError) {
+                  const latest = await loadAppStateWithRevision<VaultFile[]>('vault');
+                  if (latest.value) {
+                    vaultFilesRef.current = latest.value;
+                    setVaultFiles(latest.value);
+                  }
+                  vaultRevisionRef.current = latest.revision;
+                } else {
+                  throw migErr;
+                }
+              }
             }
           }
         }
@@ -233,15 +305,54 @@ export function useDriveApp() {
     };
   }, [showDriveToast]);
 
-  // Persist changes to IndexedDB after initial hydration
-  useEffect(()=>{if(!dbHydrated)return;saveAppStateIfRevision('files',files,filesRevisionRef.current).then(r=>{filesRevisionRef.current=r}).catch(err=>{console.warn('Failed to persist files to IndexedDB:',err);showDriveToast('File state changed in another tab. Reload to reconcile the latest state.')})},[files,dbHydrated,showDriveToast]);
+  // Persist changes to IndexedDB sequentially with atomic revision checks so
+  // concurrent tabs cannot silently overwrite newer metadata.
+  useEffect(() => {
+    if (!dbHydrated) return;
+    const snapshot = files;
+    const op = filesPersistQueueRef.current.then(async () => {
+      try {
+        const nextRev = await saveAppStateIfRevision('files', snapshot, filesRevisionRef.current);
+        filesRevisionRef.current = nextRev;
+        filesConflictWarnedRef.current = false;
+      } catch (err) {
+        if (err instanceof AppStateConflictError) {
+          console.warn('Skipped stale files persistence due to cross-tab update:', err);
+          if (!filesConflictWarnedRef.current) {
+            filesConflictWarnedRef.current = true;
+            showDriveToast('Another tab updated saved file metadata. Reload this tab to avoid overwriting newer state.');
+          }
+          return;
+        }
+        console.warn('Failed to persist files to IndexedDB:', err);
+        showDriveToast('Warning: could not save file metadata to local storage.');
+      }
+    });
+    filesPersistQueueRef.current = op.catch(() => undefined);
+  }, [files, dbHydrated, showDriveToast]);
 
   useEffect(() => {
     if (!dbHydrated) return;
-    saveAppState('folders', folders).catch(err => {
-      console.warn('Failed to persist folders to IndexedDB:', err);
-      showDriveToast('Warning: could not save folders to local storage.');
+    const snapshot = folders;
+    const op = foldersPersistQueueRef.current.then(async () => {
+      try {
+        const nextRev = await saveAppStateIfRevision('folders', snapshot, foldersRevisionRef.current);
+        foldersRevisionRef.current = nextRev;
+        foldersConflictWarnedRef.current = false;
+      } catch (err) {
+        if (err instanceof AppStateConflictError) {
+          console.warn('Skipped stale folders persistence due to cross-tab update:', err);
+          if (!foldersConflictWarnedRef.current) {
+            foldersConflictWarnedRef.current = true;
+            showDriveToast('Another tab updated saved folders. Reload this tab to avoid overwriting newer state.');
+          }
+          return;
+        }
+        console.warn('Failed to persist folders to IndexedDB:', err);
+        showDriveToast('Warning: could not save folders to local storage.');
+      }
     });
+    foldersPersistQueueRef.current = op.catch(() => undefined);
   }, [folders, dbHydrated, showDriveToast]);
 
   // Vault mutations persist transactionally through commitVaultFiles. Do not add
@@ -250,16 +361,16 @@ export function useDriveApp() {
 
   useEffect(() => {
     let active = true;
-    Promise.all([hasMoveLogEntries(), getMoveLogEntries()])
-      .then(([has, entries]) => {
+    getMoveLogEntries()
+      .then(entries => {
         if (!active) return;
-        setCanUndoMove(has);
-        const pending = entries.filter(e => e.status === 'pending' || e.status === 'cleanup_pending');
-        if (pending.length > 0) {
+        setCanUndoMove(entries.length > 0);
+        const pendingCount = entries.filter(
+          entry => entry.status === 'pending' || entry.status === 'cleanup_pending'
+        ).length;
+        if (pendingCount > 0) {
           showDriveToast(
-            pending.some(e => e.status === 'cleanup_pending')
-              ? 'A previous Drive move was completed but its local Undo log needs recovery. Review Undo before making another move.'
-              : 'A previous Drive move may have been interrupted. Review Undo to reconcile it safely.'
+            `Found ${pendingCount} unfinished Move WAL record(s) from a previous session. Run Undo to reconcile safely with Google Drive.`
           );
         }
       })
@@ -279,14 +390,27 @@ export function useDriveApp() {
       driveId?: string,
       overrideToken?: string
     ) => {
-      const generation=++syncGenerationRef.current;syncAbortRef.current?.abort();const controller=new AbortController();syncAbortRef.current=controller;const isCurrent=()=>mountedRef.current&&syncGenerationRef.current===generation&&!controller.signal.aborted;
-      const token=overrideToken||(await ensureValidToken());
-      if(!token||!isCurrent()){
+      invalidatePendingSync();
+      const generation = syncGenerationRef.current;
+      const abortController = new AbortController();
+      syncAbortRef.current = abortController;
+      const isCurrent = () =>
+        mountedRef.current &&
+        syncGenerationRef.current === generation &&
+        !abortController.signal.aborted;
+
+      const token =
+        overrideToken || (await ensureValidToken());
+      if (!isCurrent()) {
+        return;
+      }
+      if (!token) {
+        setIsGoogleLoading(false);
         showDriveToast('Please connect to Google Drive first.');
         return;
       }
 
-      if(!isCurrent())return;setIsGoogleLoading(true);
+      setIsGoogleLoading(true);
       setSyncStats(prev => ({ ...prev, status: 'Syncing...' }));
 
       try {
@@ -300,34 +424,47 @@ export function useDriveApp() {
             corpus: corpusToFetch,
             driveId: sharedId || undefined,
             maxFiles: SYNC_MAX_FILES,
-            signal: controller.signal,
+            signal: abortController.signal,
           }),
           fetchGoogleDriveFolders(token, {
             corpus: corpusToFetch,
             driveId: sharedId || undefined,
-            signal: controller.signal,
+            signal: abortController.signal,
           }).catch(err => {
+            if (err?.name === 'AbortError' || abortController.signal.aborted) {
+              throw err;
+            }
             console.warn('Folder sync warning:', err);
             return null;
           }),
-          listSharedDrives(token),
+          listSharedDrives(token, abortController.signal),
         ]);
 
+        if (!isCurrent()) return;
+
         // Purge offline snapshots when their Drive revision changes or disappears.
-        if(!isCurrent())return;const { staleOfflineIds } = mergeDriveFiles(filesRef.current, fetchedFiles);
-        if (staleOfflineIds.length > 0&&isCurrent()) {
+        // Read latest filesRef snapshot rather than a stale closure captured at sync start.
+        const { staleOfflineIds } = mergeDriveFiles(filesRef.current, fetchedFiles);
+        if (staleOfflineIds.length > 0) {
           try {
             await removeOfflineBlobs(staleOfflineIds);
           } catch (cacheError) {
+            if (!isCurrent()) return;
             console.warn('Could not purge stale offline Drive snapshots:', cacheError);
             showDriveToast('Some outdated offline cache entries could not be removed. They are no longer marked available offline.');
           }
         }
 
-        // Drive metadata, offline flags, and local hashes are merged by revision.
-        if(!isCurrent())return;setFiles(prev=>mergeDriveFiles(prev,fetchedFiles).files);
+        if (!isCurrent()) return;
 
-        if(!isCurrent())return;if(fetchedFolders!==null){
+        // Drive metadata, offline flags, and local hashes are merged by revision.
+        setFiles(prev => {
+          const merged = mergeDriveFiles(prev, fetchedFiles).files;
+          filesRef.current = merged;
+          return merged;
+        });
+
+        if (fetchedFolders !== null) {
           setFolders(fetchedFolders);
         }
         setSharedDrives(drives);
@@ -340,10 +477,15 @@ export function useDriveApp() {
         showDriveToast(
           `Synced ${fetchedFiles.length} file(s)${fetchedFolders ? ` and ${fetchedFolders.length} folder(s)` : ''} from Google Drive.`
         );
-      } catch(err:any){if(!isCurrent())return;console.warn('Sync failed:',err);
+      } catch (err: any) {
+        if (err?.name === 'AbortError' || !isCurrent()) {
+          return;
+        }
+        console.warn('Sync failed:', err);
         const msg = err?.message || 'Failed to sync Google Drive files';
-        if (isAuthExpiredError(msg) || msg.includes('origin_mismatch')) {
-          if (isAuthExpiredError(msg)) {
+        const authExpired = err?.status === 401 || isAuthExpiredError(msg);
+        if (authExpired || msg.includes('origin_mismatch')) {
+          if (authExpired) {
             setCachedAccessToken(null);
             setGoogleAccessToken(null);
             setIsGoogleConnected(false);
@@ -358,9 +500,14 @@ export function useDriveApp() {
           setSyncStats(prev => ({ ...prev, status: 'Sync error' }));
           showDriveToast(`Sync failed: ${msg}`);
         }
-      } finally {if(isCurrent())setIsGoogleLoading(false);}
+      } finally {
+        if (mountedRef.current && syncGenerationRef.current === generation) {
+          syncAbortRef.current = null;
+          setIsGoogleLoading(false);
+        }
+      }
     },
-    [driveCorpus, driveFileTypeFilter, googleAccessToken, sharedDriveId, showDriveToast]
+    [driveCorpus, driveFileTypeFilter, invalidatePendingSync, sharedDriveId, showDriveToast]
   );
 
   useEffect(() => {
@@ -385,6 +532,8 @@ export function useDriveApp() {
         syncFnRef.current(undefined, undefined, undefined, token);
       },
       () => {
+        invalidatePendingSync();
+        abortAllOfflinePins();
         setIsDemoDrive(false);
         setIsGoogleConnected(false);
         setGoogleAccessToken(null);
@@ -395,12 +544,13 @@ export function useDriveApp() {
     return () => {
       unsubscribe();
     };
-  }, [showDriveToast]);
+  }, [abortAllOfflinePins, invalidatePendingSync, showDriveToast]);
 
   // Google Sign-In with Firebase
   const handleGoogleSignIn = async () => {
     setIsGoogleLoading(true);
     setSyncStats(prev => ({ ...prev, status: 'Signing in...' }));
+    let handedOffToSync = false;
 
     try {
       const res = await googleSignIn();
@@ -421,6 +571,7 @@ export function useDriveApp() {
       });
       showDriveToast('Google Drive account linked successfully!');
 
+      handedOffToSync = true;
       await handleSyncGoogleDrive(undefined, undefined, undefined, res.accessToken);
     } catch (err: any) {
       console.error('Google Sign-In Error:', err);
@@ -429,7 +580,9 @@ export function useDriveApp() {
       setAuthErrorModalOpen(true);
       setSyncStats(prev => ({ ...prev, status: 'Auth error' }));
     } finally {
-      setIsGoogleLoading(false);
+      if (!handedOffToSync && mountedRef.current) {
+        setIsGoogleLoading(false);
+      }
     }
   };
 
@@ -437,6 +590,7 @@ export function useDriveApp() {
   const handleGsiSignIn = async () => {
     setIsGoogleLoading(true);
     setSyncStats(prev => ({ ...prev, status: 'Signing in...' }));
+    let handedOffToSync = false;
 
     try {
       const res = await signInWithGsi();
@@ -457,6 +611,7 @@ export function useDriveApp() {
       });
       showDriveToast('Google Drive account linked via Google Identity!');
 
+      handedOffToSync = true;
       await handleSyncGoogleDrive(undefined, undefined, undefined, res.accessToken);
     } catch (err: any) {
       console.error('GIS Sign-In Error:', err);
@@ -465,14 +620,18 @@ export function useDriveApp() {
       setAuthErrorModalOpen(true);
       setSyncStats(prev => ({ ...prev, status: 'Auth error' }));
     } finally {
-      setIsGoogleLoading(false);
+      if (!handedOffToSync && mountedRef.current) {
+        setIsGoogleLoading(false);
+      }
     }
   };
 
   // Sign out
-  const handleGoogleSignOut = async () => {syncGenerationRef.current+=1;syncAbortRef.current?.abort();
+  const handleGoogleSignOut = async () => {
     try {
-      const driveFileIds = files.filter(f => f.isGoogleDriveItem || DEMO_FILE_IDS.has(f.id)).map(f => f.id);
+      invalidatePendingSync();
+      abortAllOfflinePins();
+      const driveFileIds = filesRef.current.filter(f => f.isGoogleDriveItem || DEMO_FILE_IDS.has(f.id)).map(f => f.id);
       const signOutClean = await googleSignOut();
       let cacheCleared = true;
       if (driveFileIds.length > 0) {
@@ -483,6 +642,7 @@ export function useDriveApp() {
           console.warn('Could not clear all cached Drive blobs on sign-out:', cacheError);
         }
       }
+      setIsGoogleLoading(false);
       setIsDemoDrive(false);
       setIsGoogleConnected(false);
       setGoogleAccessToken(null);
@@ -496,7 +656,11 @@ export function useDriveApp() {
       setDriveTruncated(false);
       setUserProfile({ displayName: '', email: '', photoURL: '' });
       setSyncStats({ status: 'Ready', lastSyncedAt: null });
-      setFiles(prev => prev.filter(f => !f.isGoogleDriveItem && !DEMO_FILE_IDS.has(f.id)));
+      setFiles(prev => {
+        const next = prev.filter(f => !f.isGoogleDriveItem && !DEMO_FILE_IDS.has(f.id));
+        filesRef.current = next;
+        return next;
+      });
       setFolders(prev => prev.filter(f => !f.isGoogleDriveFolder && !DEMO_FOLDER_IDS.has(f.id)));
       showDriveToast(cacheCleared && signOutClean
         ? 'Signed out of Google Drive and cleared cached Drive blobs.'
@@ -507,11 +671,14 @@ export function useDriveApp() {
   };
 
   // Demo Drive (no external URLs, preserves local user uploads)
-  const handleConnectDemoDrive = () => {syncGenerationRef.current+=1;syncAbortRef.current?.abort();
+  const handleConnectDemoDrive = () => {
     if (googleAccessToken || isGoogleConnected) {
       showDriveToast('Sign out of the real Google Drive account before switching to Demo Drive.');
       return;
     }
+    invalidatePendingSync();
+    abortAllOfflinePins();
+    setIsGoogleLoading(false);
     setIsDemoDrive(true);
     setIsGoogleConnected(false);
     setGoogleAccessToken(null);
@@ -523,7 +690,9 @@ export function useDriveApp() {
     setFiles(prev => {
       const localOnly = prev.filter(f => !f.isGoogleDriveItem);
       const demoIds = new Set(INITIAL_DEMO_FILES.map(f => f.id));
-      return [...INITIAL_DEMO_FILES, ...localOnly.filter(f => !demoIds.has(f.id))];
+      const next = [...INITIAL_DEMO_FILES, ...localOnly.filter(f => !demoIds.has(f.id))];
+      filesRef.current = next;
+      return next;
     });
     setFolders(prev => {
       const existingIds = new Set(prev.map(f => f.id));
@@ -632,47 +801,78 @@ export function useDriveApp() {
         }
       }
 
+      const batchOutcome = await moveDriveFilesWithLog(
+        token,
+        driveTargets.map(file => ({
+          batchId,
+          fileId: file.id,
+          fileName: file.name,
+          newParentId: resolvedParentId!,
+          oldParents: Array.isArray(file.parents) ? [...file.parents] : [],
+          expectedModifiedTime: file.modifiedTime,
+          timestamp,
+        }))
+      );
+
+      if (batchOutcome.busy) {
+        showDriveToast(
+          batchOutcome.locksUnavailable
+            ? 'Move blocked: this browser does not support Web Locks (navigator.locks) for safe cross-tab locking. Update your browser and try again.'
+            : 'Another tab or action is running Move or Undo right now. Please wait and try again.'
+        );
+        return [];
+      }
+
       const updatedParentsMap = new Map<string, string[]>();
-      const localLogEntries: Array<{
-        batchId: string;
-        fileId: string;
-        fileName: string;
-        fromParents: string[];
-        toParentId: string;
-        actualParents?: string[];
-        status: 'committed';
-        timestamp: string;
-        isGoogleDriveItem: boolean;
-      }> = [];
-      let failCount = 0;
-      let walBlockedCount = 0;
-      let pendingRetainedCount = 0;
-      let logWarningCount = 0;
+      for (const moved of batchOutcome.moved) {
+        updatedParentsMap.set(moved.id, moved.parents);
+        if (moved.logWarning) {
+          console.warn(`Move log warning for ${moved.logEntry.fileName}:`, moved.logWarning);
+        }
+      }
+      if (batchOutcome.moved.length > 0 || batchOutcome.pendingRetainedCount > 0) {
+        setCanUndoMove(true);
+      }
 
-      let authExpiredMsg: string | null = null;
+      let logWarningCount = batchOutcome.logWarningCount;
+      const walBlockedCount = batchOutcome.walBlockedCount;
+      const pendingRetainedCount = batchOutcome.pendingRetainedCount;
+      const conflictCount = batchOutcome.conflictCount;
+      const authExpiredErr = batchOutcome.authExpiredError;
+      const failCount =
+        batchOutcome.failed.length - walBlockedCount - conflictCount;
 
-      const moveEntries=driveTargets.map(file=>({batchId,fileId:file.id,fileName:file.name,newParentId:resolvedParentId!,oldParents:Array.isArray(file.parents)?[...file.parents]:[],expectedModifiedTime:file.modifiedTime,timestamp}));
-      try{const results=await moveDriveFilesWithLog(token,moveEntries);for(let i=0;i<results.length;i++){const file=driveTargets[i],result=results[i];updatedParentsMap.set(file.id,result.parents);setCanUndoMove(true);if(result.logWarning){logWarningCount++;console.warn(`Move log warning for ${file.name}:`,result.logWarning)}}}
-      catch(err:any){console.warn('Drive move batch failed:',err);if(err?.status===401||isAuthExpiredError(err?.message)){const expiredMsg=err?.message||'Google Drive session expired (401). Please sign in again.';authExpiredMsg=expiredMsg;setCachedAccessToken(null);setGoogleAccessToken(null);setIsGoogleConnected(false);setSyncStats(prev=>({...prev,status:'Auth expired'}));setAuthErrorMessage(expiredMsg);setAuthErrorModalOpen(true);failCount=driveTargets.length}else if(err?.busy||err?.walBlocked){failCount=driveTargets.length}else if(err?.pendingRetained){pendingRetainedCount=driveTargets.length;setCanUndoMove(true)}else failCount=driveTargets.length;}
+      if (authExpiredErr) {
+        const expiredMsg: string =
+          authExpiredErr.message || 'Google Drive session expired (401). Please sign in again.';
+        setCachedAccessToken(null);
+        setGoogleAccessToken(null);
+        setIsGoogleConnected(false);
+        setSyncStats(prev => ({ ...prev, status: 'Auth expired' }));
+        setAuthErrorMessage(expiredMsg);
+        setAuthErrorModalOpen(true);
+      }
+
+      for (const failure of batchOutcome.failed) {
+        console.warn(`Move failed for ${failure.fileName}:`, failure.error);
+      }
 
       const localTargets = targets.filter(f => !f.isGoogleDriveItem);
       const localTargetIds = new Set(localTargets.map(f => f.id));
-      for (const localFile of localTargets) {
-        localLogEntries.push({
-          batchId,
-          fileId: localFile.id,
-          fileName: localFile.name,
-          fromParents: Array.isArray(localFile.parents) ? [...localFile.parents] : [],
-          toParentId: targetFolderId || '',
-          actualParents: targetFolderId ? [targetFolderId] : [],
-          status: 'committed',
-          timestamp,
-          isGoogleDriveItem: false,
-        });
-      }
+      const localLogEntries = localTargets.map(localFile => ({
+        batchId,
+        fileId: localFile.id,
+        fileName: localFile.name,
+        fromParents: Array.isArray(localFile.parents) ? [...localFile.parents] : [],
+        toParentId: targetFolderId || '',
+        actualParents: targetFolderId ? [targetFolderId] : [],
+        status: 'committed' as const,
+        timestamp,
+        isGoogleDriveItem: false,
+      }));
 
-      setFiles(prev =>
-        prev.map(f => {
+      setFiles(prev => {
+        const next = prev.map(f => {
           const nextParents = updatedParentsMap.get(f.id);
           if (nextParents) {
             return { ...f, parents: nextParents };
@@ -681,10 +881,27 @@ export function useDriveApp() {
             return { ...f, parents: targetFolderId ? [targetFolderId] : [] };
           }
           return f;
-        })
-      );
+        });
+        filesRef.current = next;
+        return next;
+      });
 
-      if(localLogEntries.length>0){await runWithUndoLock(async()=>{await addMoveLogEntries(localLogEntries);setCanUndoMove(true)},()=>{throw new Error('Another Move/Undo operation is already in progress.')}).catch(err=>{logWarningCount++;console.warn('Failed to persist local move log:',err)})}
+      if (localLogEntries.length > 0) {
+        await runWithUndoLock(
+          () => addMoveLogEntries(localLogEntries),
+          () => {
+            logWarningCount++;
+            return [];
+          }
+        )
+          .then(added => {
+            if (added.length > 0) setCanUndoMove(true);
+          })
+          .catch(err => {
+            logWarningCount++;
+            console.warn('Failed to persist local move log:', err);
+          });
+      }
 
       const movedIds = [...updatedParentsMap.keys(), ...localTargetIds];
       const driveMovedCount = updatedParentsMap.size;
@@ -699,10 +916,13 @@ export function useDriveApp() {
       } else {
         parts.push('No files were moved');
       }
+      if (conflictCount > 0) {
+        parts.push(`${conflictCount} skipped (changed on Drive since last sync — please sync and retry)`);
+      }
       if (walBlockedCount > 0) {
         parts.push(`${walBlockedCount} blocked locally (Undo log write failed before contacting Drive)`);
       }
-      if (authExpiredMsg) {
+      if (authExpiredErr) {
         parts.push('session expired (401) — please reconnect via Direct Google Identity (GIS)');
       } else if (failCount > 0) {
         parts.push(`${failCount} failed`);
@@ -729,22 +949,38 @@ export function useDriveApp() {
       timestamp,
       isGoogleDriveItem: false,
     }));
-    setFiles(prev =>
-      prev.map(f =>
-        idSet.has(f.id) ? { ...f, parents: targetFolderId ? [targetFolderId] : [] } : f
-      )
-    );
-    let logWriteFailed = false;
-    if (localLogEntries.length > 0) {
-      await addMoveLogEntries(localLogEntries)
-        .then(() => setCanUndoMove(true))
-        .catch(err => {
-          logWriteFailed = true;
-          console.warn('Failed to persist local move log:', err);
+    const localLockOutcome = await runWithUndoLock(
+      async () => {
+        setFiles(prev => {
+          const next = prev.map(f =>
+            idSet.has(f.id) ? { ...f, parents: targetFolderId ? [targetFolderId] : [] } : f
+          );
+          filesRef.current = next;
+          return next;
         });
+        let logWriteFailed = false;
+        if (localLogEntries.length > 0) {
+          await addMoveLogEntries(localLogEntries)
+            .then(() => setCanUndoMove(true))
+            .catch(err => {
+              logWriteFailed = true;
+              console.warn('Failed to persist local move log:', err);
+            });
+        }
+        return { busy: false, locksUnavailable: false, logWriteFailed };
+      },
+      reason => ({ busy: true, locksUnavailable: reason === 'locks_unavailable', logWriteFailed: false })
+    );
+    if (localLockOutcome.busy) {
+      showDriveToast(
+        localLockOutcome.locksUnavailable
+          ? 'Move blocked: this browser does not support Web Locks (navigator.locks) for safe cross-tab locking. Update your browser and try again.'
+          : 'Another tab or action is running Move or Undo right now. Please wait and try again.'
+      );
+      return [];
     }
     showDriveToast(
-      logWriteFailed
+      localLockOutcome.logWriteFailed
         ? `Moved ${targets.length} file(s) locally, but Undo log write failed.`
         : `Moved ${targets.length} file(s) (Demo/local mode).`
     );
@@ -757,7 +993,11 @@ export function useDriveApp() {
     try {
       const res = await dismissMoveLogEntriesLocked(ids);
       if (res.busy) {
-        showDriveToast('Another tab is running Undo right now. Please wait and try again.');
+        showDriveToast(
+          res.locksUnavailable
+            ? 'Dismiss blocked: this browser does not support Web Locks (navigator.locks) for safe cross-tab locking. Update your browser and try again.'
+            : 'Another tab is running Undo right now. Please wait and try again.'
+        );
         return;
       }
       const dismissedSet = new Set(ids);
@@ -800,7 +1040,7 @@ export function useDriveApp() {
               if (typeof entry.id === 'number') idsToRemove.push(entry.id);
             }
             if (restoreMap.size === 0) {
-              return { busy: false, restored: 0, cleanupError: undefined as string | undefined };
+              return { busy: false, locksUnavailable: false, restored: 0, cleanupError: undefined as string | undefined };
             }
             setFiles(prev =>
               prev.map(f =>
@@ -809,19 +1049,29 @@ export function useDriveApp() {
             );
             try {
               await removeMoveLogEntries(idsToRemove);
-              return { busy: false, restored: restoreMap.size, cleanupError: undefined };
+              return { busy: false, locksUnavailable: false, restored: restoreMap.size, cleanupError: undefined };
             } catch (cleanupErr: any) {
               return {
                 busy: false,
+                locksUnavailable: false,
                 restored: restoreMap.size,
                 cleanupError: cleanupErr?.message || 'Storage error',
               };
             }
           },
-          () => ({ busy: true, restored: 0, cleanupError: undefined as string | undefined })
+          reason => ({
+            busy: true,
+            locksUnavailable: reason === 'locks_unavailable',
+            restored: 0,
+            cleanupError: undefined as string | undefined,
+          })
         );
         if (localOutcome.busy) {
-          showDriveToast('Another tab or action is already running Undo. Please wait and try again.');
+          showDriveToast(
+            localOutcome.locksUnavailable
+              ? 'Undo blocked: this browser does not support Web Locks (navigator.locks) for safe cross-tab locking. Update your browser and try again.'
+              : 'Another tab or action is already running Undo. Please wait and try again.'
+          );
         } else if (localOutcome.cleanupError) {
           showDriveToast(
             `Undid move locally for ${localOutcome.restored} file(s), but log cleanup failed: ${localOutcome.cleanupError}`
@@ -841,7 +1091,11 @@ export function useDriveApp() {
 
       const result = await undoLastMove(token);
       if (result.busy) {
-        showDriveToast('Another tab or action is already running Undo. Please wait and try again.');
+        showDriveToast(
+          result.locksUnavailable
+            ? 'Undo blocked: this browser does not support Web Locks (navigator.locks) for safe cross-tab locking. Update your browser and try again.'
+            : 'Another tab or action is already running Undo. Please wait and try again.'
+        );
         return;
       }
 
@@ -896,7 +1150,7 @@ export function useDriveApp() {
       }
       setStuckUndoEntries(nextStuck);
 
-      const authFailure = result.failed.find(f => isAuthExpiredError(f.error));
+      const authFailure = result.failed.find(f => f.status === 401 || isAuthExpiredError(f.error));
       if (authFailure) {
         setCachedAccessToken(null);
         setGoogleAccessToken(null);
@@ -967,17 +1221,31 @@ export function useDriveApp() {
   };
 
   /**
-   * Real offline pinning: downloads file bytes (or exports Workspace docs) and saves them to IndexedDB.
-   * Only sets isOffline=true AFTER bytes are successfully stored.
+   * Revision-safe offline pinning:
+   * 1. Fetches live Drive metadata (`modifiedTime`) before downloading.
+   * 2. Downloads file bytes with AbortSignal cancellation support.
+   * 3. Computes SHA-256 while bytes are in memory (for non-MD5 files).
+   * 4. Immediately rechecks live Drive `modifiedTime` BEFORE committing to IndexedDB.
+   * 5. Rejects stale bytes if the remote file changed mid-download, preserving any existing cached blob.
    */
   const handleToggleOffline = async (id: string) => {
-    const target = files.find(f => f.id === id);
+    const target = filesRef.current.find(f => f.id === id) || files.find(f => f.id === id);
     if (!target) return;
+
+    const existingController = offlinePinControllersRef.current.get(id);
+    if (existingController) {
+      existingController.abort();
+      offlinePinControllersRef.current.delete(id);
+    }
 
     if (target.isOffline) {
       try {
         await removeOfflineBlob(id);
-        setFiles(prev => prev.map(f => (f.id === id ? { ...f, isOffline: false } : f)));
+        setFiles(prev => {
+          const next = prev.map(f => (f.id === id ? { ...f, isOffline: false } : f));
+          filesRef.current = next;
+          return next;
+        });
         showDriveToast(`Removed "${target.name}" from offline cache.`);
       } catch (err: any) {
         console.warn('Offline unpin failed:', err);
@@ -992,31 +1260,95 @@ export function useDriveApp() {
         showDriveToast('Sign in expired. Reconnect to pin Drive files offline.');
         return;
       }
+      const controller = new AbortController();
+      offlinePinControllersRef.current.set(id, controller);
+      const isPinCurrent = () =>
+        mountedRef.current &&
+        !controller.signal.aborted &&
+        offlinePinControllersRef.current.get(id) === controller;
+
       showDriveToast(`Caching "${target.name}" for offline access...`);
       try {
-        offlineAbortControllersRef.current.get(target.id)?.abort();const controller=new AbortController();offlineAbortControllersRef.current.set(target.id,controller);const before=await getDriveFileMetadata(token,target.id);if(before.modifiedTime&&before.modifiedTime!==target.modifiedTime)throw new Error('File changed remotely before offline download. Sync and retry.');const {bytes,contentType}=await downloadDriveFileBytes(token,target.id,target.mimeType,controller.signal);if(controller.signal.aborted)throw new DOMException('Offline pin cancelled','AbortError');const shaHex=await computeSha256Hex(bytes);const after=await getDriveFileMetadata(token,target.id);if(before.modifiedTime&&after.modifiedTime&&before.modifiedTime!==after.modifiedTime)throw new Error('File changed remotely during offline download. The snapshot was discarded.');const blob=new Blob([bytes],{type:contentType});await saveOfflineBlob(target.id,blob);
-        const hashPrefix = isGoogleWorkspaceNative(target.mimeType) ? 'export-sha256' : 'sha256';
+        const initialMeta = await getDriveFileMetadata(token, target.id, controller.signal);
+        if (!isPinCurrent()) return;
+        const initialModifiedTime = initialMeta.modifiedTime;
+        if (!initialModifiedTime) {
+          showDriveToast(`Could not verify revision for "${target.name}" before caching offline.`);
+          return;
+        }
+
+        const { bytes, contentType } = await downloadDriveFileBytes(
+          token,
+          target.id,
+          target.mimeType,
+          controller.signal
+        );
+        if (!isPinCurrent()) return;
+
+        // Compute SHA-256 before the final revision check so nothing delays commit after verification.
         const verification = target.md5Checksum
           ? null
-          : createHashVerificationUpdate(target, `${hashPrefix}:${shaHex}`);
-        setFiles(prev =>
-          prev.map(f =>
-            f.id === id
+          : createHashVerificationUpdate(
+              { ...target, modifiedTime: initialModifiedTime },
+              `${isGoogleWorkspaceNative(target.mimeType) ? 'export-sha256' : 'sha256'}:${await computeSha256Hex(bytes)}`
+            );
+        if (!isPinCurrent()) return;
+
+        // Final revision check IMMEDIATELY before committing blob and offline marker.
+        const finalMeta = await getDriveFileMetadata(token, target.id, controller.signal);
+        if (!isPinCurrent()) return;
+        const latestInState = filesRef.current.find(f => f.id === id);
+        if (
+          !finalMeta.modifiedTime ||
+          finalMeta.modifiedTime !== initialModifiedTime ||
+          (latestInState?.isGoogleDriveItem && latestInState.modifiedTime !== finalMeta.modifiedTime)
+        ) {
+          showDriveToast(
+            `"${target.name}" changed on Google Drive during download; skipped saving outdated offline copy. Please retry.`
+          );
+          return;
+        }
+
+        const blob = new Blob([bytes], { type: contentType });
+        await saveOfflineBlob(target.id, blob);
+        if (!mountedRef.current) return;
+
+        setFiles(prev => {
+          const next = prev.map(f =>
+            f.id === id && (!f.isGoogleDriveItem || f.modifiedTime === finalMeta.modifiedTime)
               ? {
                   ...f,
                   isOffline: true,
-                  ...(verification && !f.md5Checksum && f.modifiedTime === target.modifiedTime
+                  ...(verification && !f.md5Checksum && f.modifiedTime === finalMeta.modifiedTime
                     ? verification
                     : {}),
                 }
               : f
-          )
-        );
+          );
+          filesRef.current = next;
+          return next;
+        });
         showDriveToast(`"${target.name}" saved offline in IndexedDB.`);
       } catch (err: any) {
+        if (err?.name === 'AbortError' || controller.signal.aborted) {
+          return;
+        }
         console.warn('Offline pin failed:', err);
+        if (err?.status === 401 || isAuthExpiredError(err?.message)) {
+          const expiredMsg = err?.message || 'Google Drive session expired (401). Please sign in again.';
+          setCachedAccessToken(null);
+          setGoogleAccessToken(null);
+          setIsGoogleConnected(false);
+          setSyncStats(prev => ({ ...prev, status: 'Auth expired' }));
+          setAuthErrorMessage(expiredMsg);
+          setAuthErrorModalOpen(true);
+        }
         showDriveToast(`Could not cache "${target.name}": ${err?.message || 'Download failed'}`);
-      } finally { offlineAbortControllersRef.current.delete(target.id); }
+      } finally {
+        if (offlinePinControllersRef.current.get(id) === controller) {
+          offlinePinControllersRef.current.delete(id);
+        }
+      }
       return;
     }
 
@@ -1024,7 +1356,11 @@ export function useDriveApp() {
     try {
       const existingBlob = await getOfflineBlob(id);
       if (existingBlob) {
-        setFiles(prev => prev.map(f => (f.id === id ? { ...f, isOffline: true } : f)));
+        setFiles(prev => {
+          const next = prev.map(f => (f.id === id ? { ...f, isOffline: true } : f));
+          filesRef.current = next;
+          return next;
+        });
         showDriveToast(`"${target.name}" marked offline (cached bytes found).`);
         return;
       }
@@ -1050,7 +1386,7 @@ export function useDriveApp() {
         : null;
 
       const idSet = new Set(fileIds);
-      const targets = files.filter(f => idSet.has(f.id));
+      const targets = filesRef.current.filter(f => idSet.has(f.id));
       const hashed = new Map<string, ReturnType<typeof createHashVerificationUpdate>>();
       let exportedCount = 0;
       let skippedShortcuts = 0;
@@ -1076,13 +1412,27 @@ export function useDriveApp() {
         try {
           if (requiresLiveDriveHashVerification(file)) {
             // Cached Drive bytes are snapshots and may be stale after a remote edit.
-            // Only a fresh download can prove the current remote content hash.
+            // Only a fresh download verified against live modifiedTime can prove the current hash.
             if (!token) {
               failed++;
               continue;
             }
-            const before=await getDriveFileMetadata(token,file.id);if(before.modifiedTime&&before.modifiedTime!==file.modifiedTime){failed++;continue;}const {bytes}=await downloadDriveFileBytes(token,file.id,file.mimeType);const hex=await computeSha256Hex(bytes);const after=await getDriveFileMetadata(token,file.id);if(before.modifiedTime&&after.modifiedTime&&before.modifiedTime!==after.modifiedTime){failed++;continue;}
-            hashed.set(file.id, createHashVerificationUpdate(file, `${prefix}:${hex}`));
+            const initialMeta = await getDriveFileMetadata(token, file.id);
+            if (!initialMeta.modifiedTime) {
+              failed++;
+              continue;
+            }
+            const { bytes } = await downloadDriveFileBytes(token, file.id, file.mimeType);
+            const hex = await computeSha256Hex(bytes);
+            const finalMeta = await getDriveFileMetadata(token, file.id);
+            if (!finalMeta.modifiedTime || finalMeta.modifiedTime !== initialMeta.modifiedTime) {
+              failed++;
+              continue;
+            }
+            hashed.set(
+              file.id,
+              createHashVerificationUpdate({ ...file, modifiedTime: finalMeta.modifiedTime }, `${prefix}:${hex}`)
+            );
             if (isWorkspace) exportedCount++;
             continue;
           }
@@ -1098,7 +1448,7 @@ export function useDriveApp() {
         } catch (err: any) {
           console.warn(`SHA-256 verify failed for ${file.name}:`, err);
           failed++;
-          if (isAuthExpiredError(err?.message)) {
+          if (err?.status === 401 || isAuthExpiredError(err?.message)) {
             const expiredMsg = err?.message || 'Google Drive session expired (401). Please sign in again.';
             setCachedAccessToken(null);
             setGoogleAccessToken(null);
@@ -1113,8 +1463,8 @@ export function useDriveApp() {
 
       if (hashed.size > 0) {
         const verifiedBinary = hashed.size - exportedCount;
-        setFiles(prev =>
-          prev.map(f => {
+        setFiles(prev => {
+          const next = prev.map(f => {
             const verification = hashed.get(f.id);
             if (!verification) return f;
             // Do not attach a hash computed from an older revision to a newer synced revision
@@ -1125,8 +1475,10 @@ export function useDriveApp() {
               return f;
             }
             return { ...f, ...verification };
-          })
-        );
+          });
+          filesRef.current = next;
+          return next;
+        });
         const parts: string[] = [];
         if (verifiedBinary > 0) parts.push(`SHA-256 verified for ${verifiedBinary} file(s)`);
         if (exportedCount > 0) {
@@ -1149,8 +1501,8 @@ export function useDriveApp() {
     }
   };
 
-  // Serialize Vault writes so concurrent mutations cannot overwrite one another
-  // using stale React state snapshots.
+  // Serialize Vault writes and enforce atomic IndexedDB revision checks so neither
+  // concurrent calls in one tab nor stale saves from another tab can overwrite newer notes.
   const commitVaultFiles = useCallback((
     update: (current: VaultFile[]) => VaultFile[]
   ): Promise<void> => {
@@ -1161,7 +1513,17 @@ export function useDriveApp() {
           : 'Vault is still loading saved notes. Please wait a moment and try again.');
       }
       const nextVaultFiles = update(vaultFilesRef.current);
-      const nextRevision=await saveAppStateIfRevision('vault',nextVaultFiles,vaultRevisionRef.current);vaultRevisionRef.current=nextRevision;
+      try {
+        const nextRev = await saveAppStateIfRevision('vault', nextVaultFiles, vaultRevisionRef.current);
+        vaultRevisionRef.current = nextRev;
+      } catch (err) {
+        if (err instanceof AppStateConflictError) {
+          throw new Error(
+            'Another browser tab modified the Vault. Reload this tab before saving so newer encrypted notes are not overwritten.'
+          );
+        }
+        throw err;
+      }
       vaultFilesRef.current = nextVaultFiles;
       setVaultFiles(nextVaultFiles);
     });
