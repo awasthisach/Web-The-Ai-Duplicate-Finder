@@ -37,3 +37,80 @@ export function checkMoveAuthGuard(opts: {
   }
   return { allowed: true, mode: 'drive' };
 }
+
+export interface MergeStateResult<T> {
+  merged: T[];
+  hasConflict: boolean;
+  conflictedIds: string[];
+}
+
+/**
+ * Pure 3-way merge for ID-keyed state arrays (`files`, `folders`).
+ * - Non-overlapping edits/additions/deletions from both tabs are preserved.
+ * - True same-item conflicts keep the newer committed remote entry and report
+ *   `hasConflict: true` so the caller refuses to overwrite and prompts reload.
+ */
+export function mergeStateListsById<T extends { id: string }>(
+  base: T[],
+  local: T[],
+  remote: T[]
+): MergeStateResult<T> {
+  const baseById = new Map(base.map(item => [item.id, item]));
+  const localById = new Map(local.map(item => [item.id, item]));
+  const remoteById = new Map(remote.map(item => [item.id, item]));
+
+  const orderedIds: string[] = [];
+  const seen = new Set<string>();
+  for (const list of [remote, local, base]) {
+    for (const item of list) {
+      if (!seen.has(item.id)) {
+        seen.add(item.id);
+        orderedIds.push(item.id);
+      }
+    }
+  }
+
+  const merged: T[] = [];
+  const conflictedIds: string[] = [];
+
+  for (const id of orderedIds) {
+    const b = baseById.get(id);
+    const l = localById.get(id);
+    const r = remoteById.get(id);
+    const bJson = b !== undefined ? JSON.stringify(b) : null;
+    const lJson = l !== undefined ? JSON.stringify(l) : null;
+    const rJson = r !== undefined ? JSON.stringify(r) : null;
+
+    if (lJson === rJson) {
+      if (r !== undefined) merged.push(r);
+      continue;
+    }
+
+    const localChanged = lJson !== bJson;
+    const remoteChanged = rJson !== bJson;
+
+    if (localChanged && !remoteChanged) {
+      if (l !== undefined) merged.push(l);
+      continue;
+    }
+
+    if (remoteChanged && !localChanged) {
+      if (r !== undefined) merged.push(r);
+      continue;
+    }
+
+    // Both sides changed this exact ID differently -> keep committed remote and flag conflict.
+    conflictedIds.push(id);
+    if (r !== undefined) {
+      merged.push(r);
+    } else if (l !== undefined) {
+      merged.push(l);
+    }
+  }
+
+  return {
+    merged,
+    hasConflict: conflictedIds.length > 0,
+    conflictedIds,
+  };
+}

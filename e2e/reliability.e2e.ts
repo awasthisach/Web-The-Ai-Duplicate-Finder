@@ -127,12 +127,14 @@ test('prevents stale cross-tab files update from overwriting newer tab metadata'
   await tabB.goto('/');
   await waitForAppDb(tabB);
 
-  // Tab B moves the first demo file, advancing files__rev in IndexedDB
+  // Tab B moves the first demo file to Financial Records, advancing files__rev in IndexedDB
   const firstFile = 'Q3 Financial Performance Report 2026.xlsx';
   await tabB.getByRole('button', { name: `Select ${firstFile}` }).click();
   await tabB.getByRole('button', { name: /Move to folder/ }).click();
-  await tabB.getByRole('dialog', { name: /Move 1 file/ }).waitFor({ state: 'visible' });
-  await tabB.getByRole('button', { name: 'Move Here' }).click();
+  const dialogB = tabB.getByRole('dialog', { name: /Move 1 file/ });
+  await dialogB.waitFor({ state: 'visible' });
+  await dialogB.getByRole('button', { name: /Financial Records/ }).click();
+  await dialogB.getByRole('button', { name: 'Move Here' }).click();
   await expect(tabB.getByText(/Moved 1 file\(s\) \(Demo\/local mode\)/i)).toBeVisible();
 
   // Wait for Tab B's persistence queue to commit the updated files array and revision
@@ -152,29 +154,153 @@ test('prevents stale cross-tab files update from overwriting newer tab metadata'
   }, initialRev, { timeout: 10_000 });
   const committedRevB = await revAfterB.jsonValue();
 
-  // Tab A (still holding the older files__rev) performs a local move -> must hit conflict guard
+  // Tab A (still holding the older files__rev) moves the SAME file to a DIFFERENT folder -> must hit conflict guard
   await tabA.getByRole('button', { name: `Select ${firstFile}` }).click();
   await tabA.getByRole('button', { name: /Move to folder/ }).click();
-  await tabA.getByRole('dialog', { name: /Move 1 file/ }).waitFor({ state: 'visible' });
-  await tabA.getByRole('button', { name: 'Move Here' }).click();
+  const dialogA = tabA.getByRole('dialog', { name: /Move 1 file/ });
+  await dialogA.waitFor({ state: 'visible' });
+  await dialogA.getByRole('button', { name: /Engineering & AI/ }).click();
+  await dialogA.getByRole('button', { name: 'Move Here' }).click();
 
   await expect(tabA.getByText(/Another tab updated saved file metadata/i)).toBeVisible({ timeout: 10_000 });
 
-  const revAfterA = await tabA.evaluate(async () => {
+  const stateAfterA = await tabA.evaluate(async () => {
     const db = await new Promise<IDBDatabase>((resolve, reject) => {
       const request = indexedDB.open('DriveSemanticAppDB', 2);
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => reject(request.error);
     });
-    const rev = await new Promise<unknown>(resolve => {
-      const req = db.transaction('appState', 'readonly').objectStore('appState').get('files__rev');
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => resolve(0);
+    const read = (key: string) =>
+      new Promise<unknown>(resolve => {
+        const req = db.transaction('appState', 'readonly').objectStore('appState').get(key);
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => resolve(null);
+      });
+    const rev = await read('files__rev');
+    const files = (await read('files')) as Array<{ name: string; parents?: string[] }>;
+    db.close();
+    return {
+      rev,
+      parents: files?.find(f => f.name === 'Q3 Financial Performance Report 2026.xlsx')?.parents,
+    };
+  });
+  expect(stateAfterA.rev).toBe(committedRevB);
+  expect(stateAfterA.parents).toEqual(['f-1']);
+
+  await tabA.close();
+  await tabB.close();
+});
+
+test('does not re-save unchanged files or folders on hydration reload', async ({ page }) => {
+  await page.goto('/');
+  await waitForAppDb(page);
+
+  // Seed a clean folders record too, then reload and verify neither revision increments.
+  const before = await page.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('DriveSemanticAppDB', 2);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const read = (key: string) =>
+      new Promise<unknown>(resolve => {
+        const req = db.transaction('appState', 'readonly').objectStore('appState').get(key);
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => resolve(undefined);
+      });
+    const filesRev = (await read('files__rev')) ?? 0;
+    const foldersRev = (await read('folders__rev')) ?? 0;
+    db.close();
+    return { filesRev, foldersRev };
+  });
+
+  await page.reload();
+  await waitForAppDb(page);
+  // Give persistence effects a chance to fire erroneously if the bug is present.
+  await page.waitForTimeout(800);
+
+  const after = await page.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('DriveSemanticAppDB', 2);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const read = (key: string) =>
+      new Promise<unknown>(resolve => {
+        const req = db.transaction('appState', 'readonly').objectStore('appState').get(key);
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => resolve(undefined);
+      });
+    const filesRev = (await read('files__rev')) ?? 0;
+    const foldersRev = (await read('folders__rev')) ?? 0;
+    db.close();
+    return { filesRev, foldersRev };
+  });
+
+  expect(after).toEqual(before);
+});
+
+test('merges non-overlapping cross-tab file updates instead of silently dropping Tab A save', async ({ context }) => {
+  const tabA = await context.newPage();
+  await tabA.goto('/');
+  await waitForAppDb(tabA);
+
+  const tabB = await context.newPage();
+  await tabB.goto('/');
+  await waitForAppDb(tabB);
+
+  const firstFile = 'Q3 Financial Performance Report 2026.xlsx';
+  const secondFile = 'Product Strategy & AI Roadmap 2026.pdf';
+
+  // Tab B moves firstFile (advances files__rev)
+  await tabB.getByRole('button', { name: `Select ${firstFile}` }).click();
+  await tabB.getByRole('button', { name: /Move to folder/ }).click();
+  await tabB.getByRole('dialog', { name: /Move 1 file/ }).waitFor({ state: 'visible' });
+  await tabB.getByRole('button', { name: 'Move Here' }).click();
+  await expect(tabB.getByText(/Moved 1 file\(s\) \(Demo\/local mode\)/i)).toBeVisible();
+
+  await tabB.waitForFunction(async () => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('DriveSemanticAppDB', 2);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const files = await new Promise<Array<{ name: string; parents?: string[] }>>(resolve => {
+      const req = db.transaction('appState', 'readonly').objectStore('appState').get('files');
+      req.onsuccess = () => resolve(Array.isArray(req.result) ? req.result : []);
+      req.onerror = () => resolve([]);
     });
     db.close();
-    return rev;
-  });
-  expect(revAfterA).toBe(committedRevB);
+    const target = files.find(f => f.name === 'Q3 Financial Performance Report 2026.xlsx');
+    return Boolean(target && Array.isArray(target.parents) && target.parents.length === 0);
+  }, undefined, { timeout: 10_000 });
+
+  // Wait for Tab B's move to complete; now Tab A (still on older rev) moves secondFile
+  await tabA.getByRole('button', { name: `Select ${secondFile}` }).click();
+  await tabA.getByRole('button', { name: /Move to folder/ }).click();
+  await tabA.getByRole('dialog', { name: /Move 1 file/ }).waitFor({ state: 'visible' });
+  await tabA.getByRole('button', { name: 'Move Here' }).click();
+
+  // Both non-overlapping edits must be persisted in IndexedDB after 3-way merge.
+  await tabA.waitForFunction(async () => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('DriveSemanticAppDB', 2);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const files = await new Promise<Array<{ name: string; parents?: string[] }>>(resolve => {
+      const req = db.transaction('appState', 'readonly').objectStore('appState').get('files');
+      req.onsuccess = () => resolve(Array.isArray(req.result) ? req.result : []);
+      req.onerror = () => resolve([]);
+    });
+    db.close();
+    const f1 = files.find(f => f.name === 'Q3 Financial Performance Report 2026.xlsx');
+    const f2 = files.find(f => f.name === 'Product Strategy & AI Roadmap 2026.pdf');
+    return Boolean(
+      f1 && Array.isArray(f1.parents) && f1.parents.length === 0 &&
+      f2 && Array.isArray(f2.parents) && f2.parents.length === 0
+    );
+  }, undefined, { timeout: 10_000 });
 
   await tabA.close();
   await tabB.close();

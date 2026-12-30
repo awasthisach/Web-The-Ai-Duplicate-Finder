@@ -45,7 +45,7 @@ import {
 } from '../lib/appDb';
 import { createHashVerificationUpdate, requiresLiveDriveHashVerification } from '../lib/duplicateVerification';
 import { createUniqueId } from '../lib/uniqueId';
-import { checkMoveAuthGuard } from '../lib/driveSafetyGuards';
+import { checkMoveAuthGuard, mergeStateListsById } from '../lib/driveSafetyGuards';
 
 const LEGACY_LS_FILES = 'drive_app_files_v2';
 const LEGACY_LS_FOLDERS = 'drive_app_folders_v2';
@@ -135,6 +135,8 @@ export function useDriveApp() {
   const syncAbortRef = useRef<AbortController | null>(null);
   const offlinePinControllersRef = useRef<Map<string, AbortController>>(new Map());
   const filesRef = useRef<DriveFile[]>(INITIAL_DEMO_FILES);
+  const lastPersistedFilesRef = useRef<DriveFile[] | null>(null);
+  const lastPersistedFoldersRef = useRef<FolderItem[] | null>(null);
   const filesRevisionRef = useRef<number>(0);
   const foldersRevisionRef = useRef<number>(0);
   const vaultRevisionRef = useRef<number>(0);
@@ -228,11 +230,22 @@ export function useDriveApp() {
         }
         const verifiedFiles = await validateOfflineFlags(filesToHydrate || INITIAL_DEMO_FILES);
         if (cancelled) return;
+        const offlineFlagsChanged = Boolean(
+          filesToHydrate &&
+          (verifiedFiles.length !== filesToHydrate.length ||
+            verifiedFiles.some((f, idx) => f !== filesToHydrate![idx]))
+        );
+        // Mark unchanged hydrated records as already persisted so dbHydrated=true does not bump files__rev.
+        lastPersistedFilesRef.current =
+          filesToHydrate && !offlineFlagsChanged
+            ? verifiedFiles
+            : filesToHydrate ?? null;
         filesRef.current = verifiedFiles;
         setFiles(verifiedFiles);
 
         foldersRevisionRef.current = dbFoldersState.revision;
         if (dbFoldersState.value) {
+          lastPersistedFoldersRef.current = dbFoldersState.value;
           setFolders(dbFoldersState.value);
         } else {
           let legacy: string | null = null;
@@ -243,12 +256,16 @@ export function useDriveApp() {
             if (legacyFolders) {
               try {
                 foldersRevisionRef.current = await saveAppStateIfRevision('folders', legacyFolders, dbFoldersState.revision);
+                lastPersistedFoldersRef.current = legacyFolders;
                 setFolders(legacyFolders);
                 try { localStorage.removeItem(LEGACY_LS_FOLDERS); } catch {}
               } catch (migErr) {
                 if (migErr instanceof AppStateConflictError) {
                   const latest = await loadAppStateWithRevision<FolderItem[]>('folders');
-                  if (latest.value) setFolders(latest.value);
+                  if (latest.value) {
+                    lastPersistedFoldersRef.current = latest.value;
+                    setFolders(latest.value);
+                  }
                   foldersRevisionRef.current = latest.revision;
                 } else {
                   throw migErr;
@@ -306,25 +323,57 @@ export function useDriveApp() {
     };
   }, [showDriveToast]);
 
-  // Persist changes to IndexedDB sequentially with atomic revision checks so
-  // concurrent tabs cannot silently overwrite newer metadata.
+  // Persist changes to IndexedDB sequentially with atomic revision checks.
+  // Skips unchanged hydrated snapshots and safely 3-way merges non-overlapping
+  // cross-tab edits; refuses to overwrite conflicting same-item updates.
   useEffect(() => {
     if (!dbHydrated) return;
     const snapshot = files;
+    if (snapshot === lastPersistedFilesRef.current) return;
     const op = filesPersistQueueRef.current.then(async () => {
+      if (snapshot === lastPersistedFilesRef.current) return;
+      let expectedRev = filesRevisionRef.current;
+      const baseSnapshot = lastPersistedFilesRef.current ?? [];
+      let candidate = snapshot;
       try {
-        const nextRev = await saveAppStateIfRevision('files', snapshot, filesRevisionRef.current);
-        filesRevisionRef.current = nextRev;
-        filesConflictWarnedRef.current = false;
-      } catch (err) {
-        if (err instanceof AppStateConflictError) {
-          console.warn('Skipped stale files persistence due to cross-tab update:', err);
-          if (!filesConflictWarnedRef.current) {
-            filesConflictWarnedRef.current = true;
-            showDriveToast('Another tab updated saved file metadata. Reload this tab to avoid overwriting newer state.');
+        for (let attempt = 0; attempt < 3; attempt++) {
+          try {
+            const nextRev = await saveAppStateIfRevision('files', candidate, expectedRev);
+            filesRevisionRef.current = nextRev;
+            lastPersistedFilesRef.current = candidate;
+            filesConflictWarnedRef.current = false;
+            if (candidate !== snapshot) {
+              filesRef.current = candidate;
+              setFiles(candidate);
+              showDriveToast('Merged non-overlapping file changes from another tab.');
+            }
+            return;
+          } catch (err) {
+            if (!(err instanceof AppStateConflictError)) {
+              throw err;
+            }
+            const latest = await loadAppStateWithRevision<DriveFile[]>('files');
+            const remote = latest.value ?? [];
+            const { merged, hasConflict } = mergeStateListsById(baseSnapshot, snapshot, remote);
+            if (hasConflict) {
+              filesRevisionRef.current = latest.revision;
+              lastPersistedFilesRef.current = remote;
+              if (!filesConflictWarnedRef.current) {
+                filesConflictWarnedRef.current = true;
+                showDriveToast('Another tab updated saved file metadata. Reload this tab to avoid overwriting newer state.');
+              }
+              console.warn('Conflicting cross-tab files update; refused to overwrite newer state:', err);
+              return;
+            }
+            candidate = merged;
+            expectedRev = latest.revision;
           }
-          return;
         }
+        if (!filesConflictWarnedRef.current) {
+          filesConflictWarnedRef.current = true;
+          showDriveToast('Another tab kept updating file metadata. Please reload this tab and retry.');
+        }
+      } catch (err) {
         console.warn('Failed to persist files to IndexedDB:', err);
         showDriveToast('Warning: could not save file metadata to local storage.');
       }
@@ -335,20 +384,50 @@ export function useDriveApp() {
   useEffect(() => {
     if (!dbHydrated) return;
     const snapshot = folders;
+    if (snapshot === lastPersistedFoldersRef.current) return;
     const op = foldersPersistQueueRef.current.then(async () => {
+      if (snapshot === lastPersistedFoldersRef.current) return;
+      let expectedRev = foldersRevisionRef.current;
+      const baseSnapshot = lastPersistedFoldersRef.current ?? [];
+      let candidate = snapshot;
       try {
-        const nextRev = await saveAppStateIfRevision('folders', snapshot, foldersRevisionRef.current);
-        foldersRevisionRef.current = nextRev;
-        foldersConflictWarnedRef.current = false;
-      } catch (err) {
-        if (err instanceof AppStateConflictError) {
-          console.warn('Skipped stale folders persistence due to cross-tab update:', err);
-          if (!foldersConflictWarnedRef.current) {
-            foldersConflictWarnedRef.current = true;
-            showDriveToast('Another tab updated saved folders. Reload this tab to avoid overwriting newer state.');
+        for (let attempt = 0; attempt < 3; attempt++) {
+          try {
+            const nextRev = await saveAppStateIfRevision('folders', candidate, expectedRev);
+            foldersRevisionRef.current = nextRev;
+            lastPersistedFoldersRef.current = candidate;
+            foldersConflictWarnedRef.current = false;
+            if (candidate !== snapshot) {
+              setFolders(candidate);
+              showDriveToast('Merged non-overlapping folder changes from another tab.');
+            }
+            return;
+          } catch (err) {
+            if (!(err instanceof AppStateConflictError)) {
+              throw err;
+            }
+            const latest = await loadAppStateWithRevision<FolderItem[]>('folders');
+            const remote = latest.value ?? [];
+            const { merged, hasConflict } = mergeStateListsById(baseSnapshot, snapshot, remote);
+            if (hasConflict) {
+              foldersRevisionRef.current = latest.revision;
+              lastPersistedFoldersRef.current = remote;
+              if (!foldersConflictWarnedRef.current) {
+                foldersConflictWarnedRef.current = true;
+                showDriveToast('Another tab updated saved folders. Reload this tab to avoid overwriting newer state.');
+              }
+              console.warn('Conflicting cross-tab folders update; refused to overwrite newer state:', err);
+              return;
+            }
+            candidate = merged;
+            expectedRev = latest.revision;
           }
-          return;
         }
+        if (!foldersConflictWarnedRef.current) {
+          foldersConflictWarnedRef.current = true;
+          showDriveToast('Another tab kept updating folders. Please reload this tab and retry.');
+        }
+      } catch (err) {
         console.warn('Failed to persist folders to IndexedDB:', err);
         showDriveToast('Warning: could not save folders to local storage.');
       }
