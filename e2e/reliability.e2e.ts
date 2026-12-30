@@ -419,3 +419,132 @@ test('merges non-overlapping cross-tab file updates instead of silently dropping
   await tabA.close();
   await tabB.close();
 });
+
+test('does not expose old authenticated Drive metadata after signed-out reload while preserving IndexedDB records', async ({ page }) => {
+  await page.goto('/');
+  await waitForAppDb(page);
+
+  // Simulate S1's late-committing transaction T1 having left authenticated Drive
+  // file and folder metadata in IndexedDB while the user is signed out.
+  const seeded = await page.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('DriveSemanticAppDB', 2);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const read = (key: string) =>
+      new Promise<unknown>(resolve => {
+        const req = db.transaction('appState', 'readonly').objectStore('appState').get(key);
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => resolve(undefined);
+      });
+    const filesRev = ((await read('files__rev')) as number | undefined) ?? 0;
+    const foldersRev = ((await read('folders__rev')) as number | undefined) ?? 0;
+
+    const nextFilesRev = filesRev + 1;
+    const nextFoldersRev = foldersRev + 1;
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction('appState', 'readwrite');
+      const store = tx.objectStore('appState');
+      store.put(
+        [
+          {
+            id: 'local-after-signout-1',
+            name: 'Local Personal Notes.txt',
+            mimeType: 'text/plain',
+            size: 1200,
+            modifiedTime: new Date().toISOString(),
+            createdTime: new Date().toISOString(),
+            category: 'document',
+            isOffline: false,
+            isEncrypted: false,
+            contentHash: 'hash-local-note',
+            tags: ['local'],
+            semanticSummary: 'Local non-Drive file',
+            starred: false,
+            isGoogleDriveItem: false,
+            parents: [],
+          },
+          {
+            id: 'real-drive-secret-1',
+            name: 'Private SignedOut Leak.pdf',
+            mimeType: 'application/pdf',
+            size: 2048,
+            modifiedTime: new Date().toISOString(),
+            createdTime: new Date().toISOString(),
+            category: 'pdf',
+            isOffline: false,
+            isEncrypted: false,
+            contentHash: 'hash-drive-secret',
+            tags: ['secret'],
+            semanticSummary: 'Must not show after signed-out reload',
+            starred: false,
+            isGoogleDriveItem: true,
+            parents: ['real-drive-folder-1'],
+          },
+        ],
+        'files'
+      );
+      store.put(nextFilesRev, 'files__rev');
+      store.put(
+        [
+          { id: 'local-folder-1', name: 'Local Archive', fileCount: 1, isGoogleDriveFolder: false },
+          { id: 'real-drive-folder-1', name: 'Secret Drive Folder', fileCount: 1, isGoogleDriveFolder: true },
+        ],
+        'folders'
+      );
+      store.put(nextFoldersRev, 'folders__rev');
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+    });
+    db.close();
+    return { filesRev: nextFilesRev, foldersRev: nextFoldersRev };
+  });
+
+  await page.reload();
+  await expect(page.getByText('Local Personal Notes.txt')).toBeVisible({ timeout: 10_000 });
+  // Allow persistence effects to fire if a feedback loop exists.
+  await page.waitForTimeout(800);
+
+  // Signed-out UI MUST NOT display old authenticated Drive file or folder metadata.
+  await expect(page.getByText('Private SignedOut Leak.pdf')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Select Local Personal Notes.txt' }).click();
+  await page.getByRole('button', { name: /Move to folder/ }).click();
+  const moveDialog = page.getByRole('dialog', { name: /Move 1 file/ });
+  await moveDialog.waitFor({ state: 'visible' });
+  await expect(moveDialog.getByText('Local Archive')).toBeVisible();
+  await expect(moveDialog.getByText('Secret Drive Folder')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+
+  // IndexedDB MUST still preserve remote Drive records and MUST NOT bump revisions.
+  const after = await page.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('DriveSemanticAppDB', 2);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const read = (key: string) =>
+      new Promise<unknown>(resolve => {
+        const req = db.transaction('appState', 'readonly').objectStore('appState').get(key);
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => resolve(undefined);
+      });
+    const files = (await read('files')) as Array<{ id: string }>;
+    const folders = (await read('folders')) as Array<{ id: string }>;
+    const filesRev = (await read('files__rev')) as number;
+    const foldersRev = (await read('folders__rev')) as number;
+    db.close();
+    return {
+      fileIds: files.map(f => f.id),
+      folderIds: folders.map(f => f.id),
+      filesRev,
+      foldersRev,
+    };
+  });
+
+  expect(after.fileIds).toContain('real-drive-secret-1');
+  expect(after.folderIds).toContain('real-drive-folder-1');
+  expect(after.filesRev).toBe(seeded.filesRev);
+  expect(after.foldersRev).toBe(seeded.foldersRev);
+});

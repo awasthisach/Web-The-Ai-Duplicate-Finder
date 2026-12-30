@@ -556,6 +556,7 @@ describe('Bug B — createListPersistCoordinator conflict reconciliation & rapid
     let uiState = base;
     let saveCalls = 0;
     const onConflict = vi.fn();
+    const onExhaustedConflicts = vi.fn();
 
     const coordinator = createListPersistCoordinator<Item>({
       maxAttempts: 2,
@@ -579,7 +580,7 @@ describe('Bug B — createListPersistCoordinator conflict reconciliation & rapid
       },
       onMergedCleanly: vi.fn(),
       onConflict,
-      onExhaustedConflicts: vi.fn(),
+      onExhaustedConflicts,
       onError: vi.fn(),
     });
     coordinator.setBaseline(base, 1);
@@ -591,7 +592,8 @@ describe('Bug B — createListPersistCoordinator conflict reconciliation & rapid
     await coordinator.enqueue(uiState);
 
     expect(saveCalls).toBe(2);
-    expect(onConflict).toHaveBeenCalledWith(['f1'], false);
+    expect(onExhaustedConflicts).toHaveBeenCalledWith(true, ['f1']);
+    expect(onConflict).not.toHaveBeenCalled();
     // UI keeps remote on conflicted f1 and local on f2
     expect(uiState).toEqual([
       { id: 'f1', name: 'One.pdf', parents: ['remote-3'] },

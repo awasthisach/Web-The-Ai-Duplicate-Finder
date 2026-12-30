@@ -50,6 +50,7 @@ import {
   clearDriveOfflineCacheOnSignOut,
   commitOfflineBlobIfSessionCurrent,
   createListPersistCoordinator,
+  filterItemsForUi,
   type ListPersistCoordinator,
   mergeStateListsById,
 } from '../lib/driveSafetyGuards';
@@ -141,6 +142,8 @@ export function useDriveApp() {
   const syncGenerationRef = useRef<number>(0);
   const syncAbortRef = useRef<AbortController | null>(null);
   const authSessionRef = useRef<number>(0);
+  const isGoogleSessionActiveRef = useRef<boolean>(false);
+  const hideDemoInUiRef = useRef<boolean>(false);
   const offlinePinControllersRef = useRef<Map<string, AbortController>>(new Map());
   const inFlightOfflineWritesRef = useRef<Map<string, Promise<unknown>>>(new Map());
   const filesRef = useRef<DriveFile[]>(INITIAL_DEMO_FILES);
@@ -168,13 +171,19 @@ export function useDriveApp() {
     }
   }, []);
 
+  const invalidatePersistenceCoordinators = useCallback(() => {
+    filesCoordinatorRef.current?.invalidate();
+    foldersCoordinatorRef.current?.invalidate();
+  }, []);
+
   const abortAllOfflinePins = useCallback(() => {
     authSessionRef.current += 1;
+    invalidatePersistenceCoordinators();
     for (const controller of offlinePinControllersRef.current.values()) {
       controller.abort();
     }
     offlinePinControllersRef.current.clear();
-  }, []);
+  }, [invalidatePersistenceCoordinators]);
 
   const showDriveToast = useCallback((msg: string) => {
     if (!mountedRef.current) return;
@@ -193,18 +202,45 @@ export function useDriveApp() {
       mountedRef.current = false;
       invalidatePendingSync();
       abortAllOfflinePins();
+      invalidatePersistenceCoordinators();
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     };
-  }, [abortAllOfflinePins, invalidatePendingSync]);
+  }, [abortAllOfflinePins, invalidatePendingSync, invalidatePersistenceCoordinators]);
+
+  const filterFilesForUi = useCallback(
+    (items: DriveFile[]) =>
+      filterItemsForUi(items, {
+        isGoogleSessionActive: isGoogleSessionActiveRef.current,
+        hideDemoItems: hideDemoInUiRef.current,
+        demoIds: DEMO_FILE_IDS,
+        isDriveItem: file => Boolean(file.isGoogleDriveItem),
+      }),
+    []
+  );
+
+  const filterFoldersForUi = useCallback(
+    (items: FolderItem[]) =>
+      filterItemsForUi(items, {
+        isGoogleSessionActive: isGoogleSessionActiveRef.current,
+        hideDemoItems: hideDemoInUiRef.current,
+        demoIds: DEMO_FOLDER_IDS,
+        isDriveItem: folder => Boolean(folder.isGoogleDriveFolder),
+      }),
+    []
+  );
 
   const getFilesCoordinator = useCallback((): ListPersistCoordinator<DriveFile> => {
     if (!filesCoordinatorRef.current) {
       filesCoordinatorRef.current = createListPersistCoordinator<DriveFile>({
+        getSessionGeneration: () => authSessionRef.current,
+        isMounted: () => mountedRef.current,
+        filterForUi: filterFilesForUi,
         saveIfRevision: (value, expectedRevision) =>
           saveAppStateIfRevision('files', value, expectedRevision),
         loadWithRevision: () => loadAppStateWithRevision<DriveFile[]>('files'),
         isConflictError: err => err instanceof AppStateConflictError,
         applyReconciledState: (fromSnapshot, merged, pendingSnapshot, rebasedPending) => {
+          if (!mountedRef.current) return;
           const computeNext = (prev: DriveFile[]) =>
             prev === fromSnapshot
               ? merged
@@ -225,8 +261,20 @@ export function useDriveApp() {
           );
           console.warn('Conflicting cross-tab files update reconciled to merged remote state.');
         },
-        onExhaustedConflicts: () => {
-          showDriveToast('Another tab kept updating file metadata. Please reload this tab and retry.');
+        onExhaustedConflicts: (hasUnsavedLocalChanges, conflictedIds) => {
+          if (hasUnsavedLocalChanges && conflictedIds.length > 0) {
+            showDriveToast(
+              'Another tab kept updating file metadata. Kept newer version for conflicting item(s), but your other changes were NOT saved yet. Please retry before reloading.'
+            );
+          } else if (hasUnsavedLocalChanges) {
+            showDriveToast(
+              'Another tab kept updating file metadata. Your changes were NOT saved yet. Please retry before reloading.'
+            );
+          } else {
+            showDriveToast(
+              'Another tab kept updating file metadata. Updated this tab to the newer version.'
+            );
+          }
         },
         onError: err => {
           console.warn('Failed to persist files to IndexedDB:', err);
@@ -235,16 +283,20 @@ export function useDriveApp() {
       });
     }
     return filesCoordinatorRef.current;
-  }, [showDriveToast]);
+  }, [filterFilesForUi, showDriveToast]);
 
   const getFoldersCoordinator = useCallback((): ListPersistCoordinator<FolderItem> => {
     if (!foldersCoordinatorRef.current) {
       foldersCoordinatorRef.current = createListPersistCoordinator<FolderItem>({
+        getSessionGeneration: () => authSessionRef.current,
+        isMounted: () => mountedRef.current,
+        filterForUi: filterFoldersForUi,
         saveIfRevision: (value, expectedRevision) =>
           saveAppStateIfRevision('folders', value, expectedRevision),
         loadWithRevision: () => loadAppStateWithRevision<FolderItem[]>('folders'),
         isConflictError: err => err instanceof AppStateConflictError,
         applyReconciledState: (fromSnapshot, merged, pendingSnapshot, rebasedPending) => {
+          if (!mountedRef.current) return;
           setFolders(prev =>
             prev === fromSnapshot
               ? merged
@@ -264,8 +316,20 @@ export function useDriveApp() {
           );
           console.warn('Conflicting cross-tab folders update reconciled to merged remote state.');
         },
-        onExhaustedConflicts: () => {
-          showDriveToast('Another tab kept updating folders. Please reload this tab and retry.');
+        onExhaustedConflicts: (hasUnsavedLocalChanges, conflictedIds) => {
+          if (hasUnsavedLocalChanges && conflictedIds.length > 0) {
+            showDriveToast(
+              'Another tab kept updating folders. Kept newer version for conflicting folder(s), but your other changes were NOT saved yet. Please retry before reloading.'
+            );
+          } else if (hasUnsavedLocalChanges) {
+            showDriveToast(
+              'Another tab kept updating folders. Your changes were NOT saved yet. Please retry before reloading.'
+            );
+          } else {
+            showDriveToast(
+              'Another tab kept updating folders. Updated this tab to the newer version.'
+            );
+          }
         },
         onError: err => {
           console.warn('Failed to persist folders to IndexedDB:', err);
@@ -274,7 +338,7 @@ export function useDriveApp() {
       });
     }
     return foldersCoordinatorRef.current;
-  }, [showDriveToast]);
+  }, [filterFoldersForUi, showDriveToast]);
 
   // Hydrate persisted state from IndexedDB (with one-time legacy localStorage migration)
   useEffect(() => {
@@ -318,21 +382,37 @@ export function useDriveApp() {
           (verifiedFiles.length !== filesToHydrate.length ||
             verifiedFiles.some((f, idx) => f !== filesToHydrate![idx]))
         );
-        // Mark unchanged hydrated records as already persisted so dbHydrated=true does not bump files__rev.
-        getFilesCoordinator().setBaseline(
-          filesToHydrate && !offlineFlagsChanged
-            ? verifiedFiles
-            : filesToHydrate ?? null,
-          filesBaselineRev
-        );
-        filesRef.current = verifiedFiles;
-        setFiles(verifiedFiles);
+        if (filesToHydrate) {
+          // Apply the same session-aware UI visibility boundary used on conflict
+          // reconciliation, while keeping the raw IndexedDB snapshot as lastPersisted
+          // so signed-out reload never leaks old Drive items OR deletes remote records.
+          const visibleHydratedFiles = filterFilesForUi(filesToHydrate);
+          const visibleVerifiedFiles = offlineFlagsChanged
+            ? filterFilesForUi(verifiedFiles)
+            : visibleHydratedFiles;
+          const visibleOfflineChanged =
+            visibleVerifiedFiles.length !== visibleHydratedFiles.length ||
+            visibleVerifiedFiles.some((f, idx) => f !== visibleHydratedFiles[idx]);
+          getFilesCoordinator().setBaseline(
+            filesToHydrate,
+            filesBaselineRev,
+            visibleOfflineChanged ? visibleHydratedFiles : visibleVerifiedFiles
+          );
+          filesRef.current = visibleVerifiedFiles;
+          setFiles(visibleVerifiedFiles);
+        } else {
+          const visibleDemoFiles = filterFilesForUi(verifiedFiles);
+          getFilesCoordinator().setBaseline(null, filesBaselineRev);
+          filesRef.current = visibleDemoFiles;
+          setFiles(visibleDemoFiles);
+        }
 
         const foldersCoordinator = getFoldersCoordinator();
         let foldersBaselineRev = dbFoldersState.revision;
         if (dbFoldersState.value) {
-          foldersCoordinator.setBaseline(dbFoldersState.value, foldersBaselineRev);
-          setFolders(dbFoldersState.value);
+          const visibleFolders = filterFoldersForUi(dbFoldersState.value);
+          foldersCoordinator.setBaseline(dbFoldersState.value, foldersBaselineRev, visibleFolders);
+          setFolders(visibleFolders);
         } else {
           let legacy: string | null = null;
           try { legacy = localStorage.getItem(LEGACY_LS_FOLDERS); } catch {}
@@ -342,16 +422,20 @@ export function useDriveApp() {
             if (legacyFolders) {
               try {
                 foldersBaselineRev = await saveAppStateIfRevision('folders', legacyFolders, dbFoldersState.revision);
-                foldersCoordinator.setBaseline(legacyFolders, foldersBaselineRev);
-                setFolders(legacyFolders);
+                const visibleLegacyFolders = filterFoldersForUi(legacyFolders);
+                foldersCoordinator.setBaseline(legacyFolders, foldersBaselineRev, visibleLegacyFolders);
+                setFolders(visibleLegacyFolders);
                 try { localStorage.removeItem(LEGACY_LS_FOLDERS); } catch {}
               } catch (migErr) {
                 if (migErr instanceof AppStateConflictError) {
                   const latest = await loadAppStateWithRevision<FolderItem[]>('folders');
                   foldersBaselineRev = latest.revision;
-                  foldersCoordinator.setBaseline(latest.value ?? null, foldersBaselineRev);
                   if (latest.value) {
-                    setFolders(latest.value);
+                    const visibleLatestFolders = filterFoldersForUi(latest.value);
+                    foldersCoordinator.setBaseline(latest.value, foldersBaselineRev, visibleLatestFolders);
+                    setFolders(visibleLatestFolders);
+                  } else {
+                    foldersCoordinator.setBaseline(null, foldersBaselineRev);
                   }
                 } else {
                   throw migErr;
@@ -411,7 +495,7 @@ export function useDriveApp() {
     return () => {
       cancelled = true;
     };
-  }, [getFilesCoordinator, getFoldersCoordinator, showDriveToast]);
+  }, [filterFilesForUi, filterFoldersForUi, getFilesCoordinator, getFoldersCoordinator, showDriveToast]);
 
   // Persist changes to IndexedDB sequentially with atomic revision checks.
   // Skips unchanged hydrated snapshots, 3-way merges non-overlapping cross-tab
@@ -590,6 +674,9 @@ export function useDriveApp() {
   useEffect(() => {
     const unsubscribe = initAuth(
       async (user, token) => {
+        isGoogleSessionActiveRef.current = true;
+        hideDemoInUiRef.current = false;
+        abortAllOfflinePins();
         setFiles(prev => prev.filter(file => !DEMO_FILE_IDS.has(file.id)));
         setFolders(prev => prev.filter(folder => !DEMO_FOLDER_IDS.has(folder.id)));
         setIsDemoDrive(false);
@@ -604,6 +691,7 @@ export function useDriveApp() {
         syncFnRef.current(undefined, undefined, undefined, token);
       },
       () => {
+        isGoogleSessionActiveRef.current = false;
         invalidatePendingSync();
         abortAllOfflinePins();
         setIsDemoDrive(false);
@@ -631,6 +719,9 @@ export function useDriveApp() {
         return;
       }
 
+      isGoogleSessionActiveRef.current = true;
+      hideDemoInUiRef.current = false;
+      abortAllOfflinePins();
       setFiles(prev => prev.filter(file => !DEMO_FILE_IDS.has(file.id)));
       setFolders(prev => prev.filter(folder => !DEMO_FOLDER_IDS.has(folder.id)));
       setIsDemoDrive(false);
@@ -671,6 +762,9 @@ export function useDriveApp() {
         return;
       }
 
+      isGoogleSessionActiveRef.current = true;
+      hideDemoInUiRef.current = false;
+      abortAllOfflinePins();
       setFiles(prev => prev.filter(file => !DEMO_FILE_IDS.has(file.id)));
       setFolders(prev => prev.filter(folder => !DEMO_FOLDER_IDS.has(folder.id)));
       setIsDemoDrive(false);
@@ -701,6 +795,8 @@ export function useDriveApp() {
   // Sign out
   const handleGoogleSignOut = async () => {
     try {
+      isGoogleSessionActiveRef.current = false;
+      hideDemoInUiRef.current = true;
       invalidatePendingSync();
       abortAllOfflinePins();
       const driveFileIds = filesRef.current.filter(f => f.isGoogleDriveItem || DEMO_FILE_IDS.has(f.id)).map(f => f.id);
@@ -750,6 +846,8 @@ export function useDriveApp() {
       showDriveToast('Sign out of the real Google Drive account before switching to Demo Drive.');
       return;
     }
+    isGoogleSessionActiveRef.current = false;
+    hideDemoInUiRef.current = false;
     invalidatePendingSync();
     abortAllOfflinePins();
     setIsGoogleLoading(false);
