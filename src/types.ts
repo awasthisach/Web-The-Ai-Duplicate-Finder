@@ -81,6 +81,10 @@ export interface VaultFile {
   id: string;
   /** Version 2 stores the note body and identifying metadata in one encrypted payload. */
   formatVersion?: 2;
+  /** KDF version: undefined/1 = PBKDF2-SHA256 310,000 iterations; 2 = 600,000 iterations. */
+  kdfVersion?: 1 | 2;
+  /** Cipher format version: undefined/1 = legacy AES-GCM record; 2 = current v2 record. */
+  cipherVersion?: 1 | 2;
   name: string;
   encryptedData: string;
   iv: string;

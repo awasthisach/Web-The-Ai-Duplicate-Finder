@@ -2,7 +2,22 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'self'; object-src 'none'; script-src 'self' 'wasm-unsafe-eval' blob: https://www.gstatic.com https://apis.google.com https://accounts.google.com https://*.firebaseapp.com https://cdn.jsdelivr.net; connect-src 'self' https://www.googleapis.com https://securetoken.googleapis.com https://identitytoolkit.googleapis.com https://*.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com https://accounts.google.com https://*.workers.dev https://cdn.jsdelivr.net https://huggingface.co https://*.hf.co; frame-src https://accounts.google.com https://*.firebaseapp.com https://*.google.com; img-src 'self' data: blob: https:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; worker-src 'self' blob:; manifest-src 'self'" />
+    <!--
+      Content Security Policy (directives kept intact for opt-in ONNX + Firebase/Google Auth):
+      - default-src 'self'; base-uri 'self'; object-src 'none': restrict default origins and block plugins/base hijacking.
+      - script-src 'self' 'wasm-unsafe-eval' blob: https://www.gstatic.com https://apis.google.com https://accounts.google.com https://*.firebaseapp.com https://cdn.jsdelivr.net:
+        * 'wasm-unsafe-eval' allows WebAssembly compilation for ONNX Runtime Web (single-threaded WASM).
+        * blob: allows dynamic import(blobUrl) of the SHA-256-verified Transformers.js runtime inside the Web Worker.
+        * https://cdn.jsdelivr.net is kept for the pinned Transformers.js/ORT runtime module import trade-off (SHA-256 checked before execution).
+        * gstatic.com, apis.google.com, accounts.google.com, *.firebaseapp.com are required by Firebase Auth & Google Identity Services (GIS).
+      - connect-src: allows Google Drive APIs, Firebase endpoints, *.workers.dev, cdn.jsdelivr.net (pinned runtime/WASM), and https://huggingface.co (directly fetched pinned model weights; *.hf.co removed per D3 because it is not referenced in src/ or public/).
+      - frame-src: allows OAuth popup/iframe origins (accounts.google.com, *.firebaseapp.com, *.google.com).
+      - img-src 'self' data: blob: https:: thumbnails, Drive previews, and local blob previews.
+      - style-src / font-src: app styles and Google Fonts.
+      - worker-src 'self' blob:: allows creating the dedicated ONNX Web Worker from a local Blob URL and PWA service worker.
+      - manifest-src 'self': PWA web app manifest.
+    -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'self'; object-src 'none'; script-src 'self' 'wasm-unsafe-eval' blob: https://www.gstatic.com https://apis.google.com https://accounts.google.com https://*.firebaseapp.com https://cdn.jsdelivr.net; connect-src 'self' https://www.googleapis.com https://securetoken.googleapis.com https://identitytoolkit.googleapis.com https://*.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com https://accounts.google.com https://*.workers.dev https://cdn.jsdelivr.net https://huggingface.co; frame-src https://accounts.google.com https://*.firebaseapp.com https://*.google.com; img-src 'self' data: blob: https:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; worker-src 'self' blob:; manifest-src 'self'" />
     <meta name="referrer" content="strict-origin-when-cross-origin" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Drive Semantic Search</title>

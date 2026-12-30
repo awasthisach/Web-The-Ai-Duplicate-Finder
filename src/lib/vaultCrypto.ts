@@ -1,11 +1,21 @@
 /**
  * Client-side zero-knowledge encryption for Privacy Vault items.
- * Uses Web Crypto API: PBKDF2 (SHA-256, 310,000 iterations) + AES-GCM (256-bit).
+ * Uses Web Crypto API: PBKDF2 (SHA-256) + AES-GCM (256-bit).
+ * - Version 1 (legacy, missing kdfVersion): 310,000 iterations.
+ * - Version 2 (current): 600,000 iterations.
  */
 
-const PBKDF2_ITERATIONS = 310_000;
+export const PBKDF2_ITERATIONS_V1 = 310_000;
+export const PBKDF2_ITERATIONS_V2 = 600_000;
+export const VAULT_KDF_VERSION_CURRENT = 2;
+export const VAULT_CIPHER_VERSION_CURRENT = 2;
+export const VAULT_AUTO_LOCK_MS = 5 * 60 * 1000;
 const SALT_LENGTH = 16;
 const IV_LENGTH = 12;
+
+export function getPbkdf2IterationsForVersion(kdfVersion?: 1 | 2): number {
+  return kdfVersion === 2 ? PBKDF2_ITERATIONS_V2 : PBKDF2_ITERATIONS_V1;
+}
 
 function bytesToBase64(bytes: Uint8Array): string {
   let binary = '';
@@ -26,7 +36,11 @@ function base64ToBytes(base64: string): Uint8Array<ArrayBuffer> {
   return bytes;
 }
 
-async function deriveKey(passphrase: string, salt: Uint8Array<ArrayBuffer>): Promise<CryptoKey> {
+async function deriveKey(
+  passphrase: string,
+  salt: Uint8Array<ArrayBuffer>,
+  iterations: number
+): Promise<CryptoKey> {
   const enc = new TextEncoder();
   const baseKey = await crypto.subtle.importKey(
     'raw',
@@ -40,7 +54,7 @@ async function deriveKey(passphrase: string, salt: Uint8Array<ArrayBuffer>): Pro
     {
       name: 'PBKDF2',
       salt,
-      iterations: PBKDF2_ITERATIONS,
+      iterations,
       hash: 'SHA-256',
     },
     baseKey,
@@ -54,6 +68,8 @@ export interface EncryptedPayload {
   encryptedData: string;
   iv: string;
   salt: string;
+  kdfVersion?: 1 | 2;
+  cipherVersion?: 1 | 2;
 }
 
 export async function encryptVaultText(plaintext: string, passphrase: string): Promise<EncryptedPayload> {
@@ -66,7 +82,7 @@ export async function encryptVaultText(plaintext: string, passphrase: string): P
 
   const salt = crypto.getRandomValues(new Uint8Array(new ArrayBuffer(SALT_LENGTH)));
   const iv = crypto.getRandomValues(new Uint8Array(new ArrayBuffer(IV_LENGTH)));
-  const key = await deriveKey(passphrase, salt);
+  const key = await deriveKey(passphrase, salt, PBKDF2_ITERATIONS_V2);
   const encoded = new TextEncoder().encode(plaintext);
   const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, encoded);
 
@@ -74,6 +90,8 @@ export async function encryptVaultText(plaintext: string, passphrase: string): P
     encryptedData: bytesToBase64(new Uint8Array(ciphertext)),
     iv: bytesToBase64(iv),
     salt: bytesToBase64(salt),
+    kdfVersion: VAULT_KDF_VERSION_CURRENT,
+    cipherVersion: VAULT_CIPHER_VERSION_CURRENT,
   };
 }
 
@@ -88,7 +106,8 @@ export async function decryptVaultText(payload: EncryptedPayload, passphrase: st
   const salt = base64ToBytes(payload.salt);
   const iv = base64ToBytes(payload.iv);
   const ciphertext = base64ToBytes(payload.encryptedData);
-  const key = await deriveKey(passphrase, salt);
+  const iterations = getPbkdf2IterationsForVersion(payload.kdfVersion);
+  const key = await deriveKey(passphrase, salt, iterations);
 
   try {
     const decrypted = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ciphertext);

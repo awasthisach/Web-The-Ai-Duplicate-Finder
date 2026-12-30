@@ -33,14 +33,6 @@ export const RUNTIME_ARTIFACT_MANIFEST: Record<string, ArtifactIntegrityEntry> =
     size: 14848852,
     sha256: '4b884c203b0fa48d057be3332c65513ff85aa3c5bddd6946acc0fab7ecda001d',
   },
-  [`${ORT_WASM_CDN_PATH}ort-wasm-simd-threaded.jsep.mjs`]: {
-    size: 47250,
-    sha256: '7838b4b2e77d6f1a739cd0de800e7f18a089328b365e6af4d416a88a94fd7fd3',
-  },
-  [`${ORT_WASM_CDN_PATH}ort-wasm-simd-threaded.jsep.wasm`]: {
-    size: 29520971,
-    sha256: '5ab8361783822d02a57d1e97cf2514bceb451a628f2b29ae0d7b6e618201ff8f',
-  },
 };
 
 export type EmbeddingModelKey = 'multilingual' | 'compact';
@@ -303,12 +295,14 @@ function getRequestUrl(input) {
 
 function hasRequiredArtifactsVerified(modelId, revision) {
   const modelWeightsUrl = 'https://huggingface.co/' + modelId + '/resolve/' + revision + '/onnx/model_quantized.onnx';
-  return (
+  const coreVerified =
     verifiedSet.has(TRANSFORMERS_URL) &&
     verifiedSet.has(ORT_MJS_URL) &&
     verifiedSet.has(ORT_WASM_URL) &&
-    verifiedSet.has(modelWeightsUrl)
-  );
+    verifiedSet.has(modelWeightsUrl);
+  if (!coreVerified) return false;
+  const manifestUrls = Object.keys(activeManifest || {});
+  return manifestUrls.every(url => verifiedSet.has(url));
 }
 
 async function fetchVerified(url, manifest, contentTypeFallback, reportProgress) {
