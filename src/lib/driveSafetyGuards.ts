@@ -464,7 +464,10 @@ export function createListPersistCoordinator<T extends { id: string }>(
     internalGeneration += 1;
     pendingSnapshot = null;
     skipSnapshot = null;
-    lastReconciledUi = null;
+    // Keep lastReconciledUi paired with lastPersisted/revision until setBaseline replaces
+    // both; otherwise an async auth-state invalidation (e.g. initAuth onAuthFailure)
+    // between hydration setBaseline and enqueue would treat filtered-out Drive items
+    // as deletions and overwrite appState['files'] / appState['folders'].
     exhaustedWarned = false;
     draining = false;
   };

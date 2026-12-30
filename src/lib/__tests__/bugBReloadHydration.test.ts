@@ -406,4 +406,59 @@ describe('Bug B reload hydration — signed-out Drive metadata visibility & coor
       { id: 'real-pinned', name: 'PinnedReal.txt', isGoogleDriveItem: true, isOffline: true },
     ]);
   });
+
+  it('preserves hidden Drive metadata in IndexedDB when invalidate() runs between setBaseline and enqueue (initAuth onAuthFailure race)', async () => {
+    const rawDbFiles: TestFile[] = [
+      { id: 'real-1', name: 'PinnedReal.txt', isGoogleDriveItem: true, isOffline: true },
+    ];
+    let idbValue = rawDbFiles;
+    let idbRev = 2;
+    const saveIfRevision = vi.fn(async (value: TestFile[], expectedRev: number) => {
+      if (expectedRev !== idbRev) throw new FakeConflictError();
+      idbRev += 1;
+      idbValue = value;
+      return idbRev;
+    });
+
+    const coordinator = createListPersistCoordinator<TestFile>({
+      filterForUi: items =>
+        filterItemsForUi(items, {
+          isGoogleSessionActive: false,
+          hideDemoItems: true,
+          allowOfflineDriveItems: false,
+          isOfflinePinned: f => f.isOffline === true,
+          demoIds: DEMO_FILE_IDS,
+          isDriveItem: f => Boolean(f.isGoogleDriveItem),
+        }),
+      saveIfRevision,
+      loadWithRevision: async () => ({ value: idbValue, revision: idbRev }),
+      isConflictError: err => err instanceof FakeConflictError,
+      applyReconciledState: vi.fn(),
+      onMergedCleanly: vi.fn(),
+      onConflict: vi.fn(),
+      onExhaustedConflicts: vi.fn(),
+      onError: vi.fn(),
+    });
+
+    const visibleHydrated: TestFile[] = [];
+    // Hydration sets raw DB snapshot + filtered signed-out UI projection
+    coordinator.setBaseline(rawDbFiles, 2, visibleHydrated);
+    // Async Firebase onAuthStateChanged fires onAuthFailure() -> abortAllOfflinePins() -> invalidate()
+    coordinator.invalidate();
+    // React persistence useEffect runs right after
+    await coordinator.enqueue(visibleHydrated);
+
+    expect(saveIfRevision).not.toHaveBeenCalled();
+    expect(idbRev).toBe(2);
+    expect(idbValue).toEqual(rawDbFiles);
+
+    // Subsequent local file edit while signed out MUST still preserve hidden real-1 in IndexedDB
+    const localEdit: TestFile[] = [{ id: 'local-1', name: 'NewLocal.txt', isGoogleDriveItem: false }];
+    await coordinator.enqueue(localEdit);
+    expect(idbRev).toBe(3);
+    expect(idbValue).toEqual([
+      { id: 'real-1', name: 'PinnedReal.txt', isGoogleDriveItem: true, isOffline: true },
+      { id: 'local-1', name: 'NewLocal.txt', isGoogleDriveItem: false },
+    ]);
+  });
 });

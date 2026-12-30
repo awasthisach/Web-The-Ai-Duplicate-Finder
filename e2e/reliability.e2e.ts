@@ -695,11 +695,18 @@ test('after explicit sign-out, pinned Drive file is hidden from UI but its Index
   });
 
   await page.reload();
-  await page.waitForTimeout(800);
+  // Wait for hydration to finish replacing initial demo files with the filtered empty list
+  // (no fixed sleep), then flush React effects so any buggy persistence write executes.
+  await expect(page.getByText('No files found. Try another search or sync Drive.')).toBeVisible({ timeout: 10_000 });
+  await page.evaluate(
+    () => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+  );
 
   // Must remain hidden from both the main view and Offline Files tab.
   await expect(page.getByText('PinnedReal.txt')).toHaveCount(0);
   await page.getByRole('button', { name: 'Offline Files', exact: true }).click();
+  await expect(page.getByText('0 file(s) available without internet connection.')).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByText('No files saved for offline access yet.')).toBeVisible({ timeout: 10_000 });
   await expect(page.getByText('PinnedReal.txt')).toHaveCount(0);
 
   // IndexedDB records must remain preserved (not accidentally deleted).
