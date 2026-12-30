@@ -48,6 +48,12 @@ import {
 } from '../lib/appDb';
 import { createHashVerificationUpdate, requiresLiveDriveHashVerification } from '../lib/duplicateVerification';
 import { createUniqueId } from '../lib/uniqueId';
+import {
+  assertRemoteModifiedTimeUnchanged,
+  checkSignedOutDriveMoveGuard,
+  clearDriveOfflineCacheOnSignOut,
+  commitOfflineBlobIfSessionCurrent,
+} from '../lib/reliabilityGuards';
 
 const LEGACY_LS_FILES = 'drive_app_files_v2';
 const LEGACY_LS_FOLDERS = 'drive_app_folders_v2';
@@ -88,7 +94,7 @@ export function useDriveApp() {
   const [vaultFiles, setVaultFiles] = useState<VaultFile[]>([]);
   const vaultFilesRef = useRef<VaultFile[]>([]);
   const vaultMutationQueueRef = useRef<Promise<void>>(Promise.resolve());
-  const syncGenerationRef=useRef(0); const syncAbortRef=useRef<AbortController|null>(null); const mountedRef=useRef(true); const filesRef=useRef<DriveFile[]>(INITIAL_DEMO_FILES); const offlineAbortControllersRef=useRef(new Map<string,AbortController>()); const vaultRevisionRef=useRef(0); const filesRevisionRef=useRef(0);
+  const syncGenerationRef=useRef(0); const syncAbortRef=useRef<AbortController|null>(null); const mountedRef=useRef(true); const filesRef=useRef<DriveFile[]>(INITIAL_DEMO_FILES); const offlineAbortControllersRef=useRef(new Map<string,AbortController>()); const authSessionGenRef=useRef(0); const inFlightPinsRef=useRef(new Map<string,Promise<unknown>>()); const vaultRevisionRef=useRef(0); const filesRevisionRef=useRef(0);
   const [dbHydrated, setDbHydrated] = useState<boolean>(false);
   const [vaultHydrated, setVaultHydrated] = useState<boolean>(false);
   const [vaultHydrationFailed, setVaultHydrationFailed] = useState<boolean>(false);
@@ -385,6 +391,9 @@ export function useDriveApp() {
         syncFnRef.current(undefined, undefined, undefined, token);
       },
       () => {
+        authSessionGenRef.current += 1;
+        for (const c of offlineAbortControllersRef.current.values()) c.abort();
+        offlineAbortControllersRef.current.clear();
         setIsDemoDrive(false);
         setIsGoogleConnected(false);
         setGoogleAccessToken(null);
@@ -409,6 +418,9 @@ export function useDriveApp() {
         return;
       }
 
+      authSessionGenRef.current += 1;
+      for (const c of offlineAbortControllersRef.current.values()) c.abort();
+      offlineAbortControllersRef.current.clear();
       setFiles(prev => prev.filter(file => !DEMO_FILE_IDS.has(file.id)));
       setFolders(prev => prev.filter(folder => !DEMO_FOLDER_IDS.has(folder.id)));
       setIsDemoDrive(false);
@@ -445,6 +457,9 @@ export function useDriveApp() {
         return;
       }
 
+      authSessionGenRef.current += 1;
+      for (const c of offlineAbortControllersRef.current.values()) c.abort();
+      offlineAbortControllersRef.current.clear();
       setFiles(prev => prev.filter(file => !DEMO_FILE_IDS.has(file.id)));
       setFolders(prev => prev.filter(folder => !DEMO_FOLDER_IDS.has(folder.id)));
       setIsDemoDrive(false);
@@ -470,18 +485,25 @@ export function useDriveApp() {
   };
 
   // Sign out
-  const handleGoogleSignOut = async () => {syncGenerationRef.current+=1;syncAbortRef.current?.abort();
+  const handleGoogleSignOut = async () => {
+    syncGenerationRef.current += 1;
+    syncAbortRef.current?.abort();
+    authSessionGenRef.current += 1;
+    for (const c of offlineAbortControllersRef.current.values()) c.abort();
+    offlineAbortControllersRef.current.clear();
     try {
-      const driveFileIds = files.filter(f => f.isGoogleDriveItem || DEMO_FILE_IDS.has(f.id)).map(f => f.id);
+      const driveFileIds = filesRef.current.filter(f => f.isGoogleDriveItem || DEMO_FILE_IDS.has(f.id)).map(f => f.id);
       const signOutClean = await googleSignOut();
       let cacheCleared = true;
-      if (driveFileIds.length > 0) {
-        try {
-          await removeOfflineBlobs(driveFileIds);
-        } catch (cacheError) {
-          cacheCleared = false;
-          console.warn('Could not clear all cached Drive blobs on sign-out:', cacheError);
-        }
+      try {
+        await clearDriveOfflineCacheOnSignOut({
+          driveFileIds,
+          inFlightPins: inFlightPinsRef.current,
+          removeBlobs: removeOfflineBlobs,
+        });
+      } catch (cacheError) {
+        cacheCleared = false;
+        console.warn('Could not clear all cached Drive blobs on sign-out:', cacheError);
       }
       setIsDemoDrive(false);
       setIsGoogleConnected(false);
@@ -507,11 +529,16 @@ export function useDriveApp() {
   };
 
   // Demo Drive (no external URLs, preserves local user uploads)
-  const handleConnectDemoDrive = () => {syncGenerationRef.current+=1;syncAbortRef.current?.abort();
+  const handleConnectDemoDrive = () => {
+    syncGenerationRef.current += 1;
+    syncAbortRef.current?.abort();
     if (googleAccessToken || isGoogleConnected) {
       showDriveToast('Sign out of the real Google Drive account before switching to Demo Drive.');
       return;
     }
+    authSessionGenRef.current += 1;
+    for (const c of offlineAbortControllersRef.current.values()) c.abort();
+    offlineAbortControllersRef.current.clear();
     setIsDemoDrive(true);
     setIsGoogleConnected(false);
     setGoogleAccessToken(null);
@@ -600,15 +627,16 @@ export function useDriveApp() {
 
     const idSet = new Set(fileIds);
     const targets = files.filter(f => idSet.has(f.id));
-    const driveTargets = targets.filter(f => f.isGoogleDriveItem);
+    const driveTargets = targets.filter(f => f.isGoogleDriveItem === true && !DEMO_FILE_IDS.has(f.id));
 
     const token =
       driveTargets.length > 0 && googleAccessToken
         ? await ensureValidToken()
         : null;
 
-    if (driveTargets.length > 0 && googleAccessToken && !token) {
-      showDriveToast('Sign in expired. Please reconnect Google Drive to move files.');
+    const authGuard = checkSignedOutDriveMoveGuard(targets, token, DEMO_FILE_IDS);
+    if (!authGuard.allowed) {
+      showDriveToast(authGuard.message || 'Sign in to Google Drive to move these files.');
       return [];
     }
 
@@ -993,30 +1021,90 @@ export function useDriveApp() {
         return;
       }
       showDriveToast(`Caching "${target.name}" for offline access...`);
+      offlineAbortControllersRef.current.get(target.id)?.abort();
+      const controller = new AbortController();
+      offlineAbortControllersRef.current.set(target.id, controller);
+      const capturedSessionGen = authSessionGenRef.current;
+
+      const pinPromise = (async () => {
+        try {
+          const before = await getDriveFileMetadata(token, target.id);
+          if (before.modifiedTime && before.modifiedTime !== target.modifiedTime) {
+            throw new Error('File changed remotely before offline download. Sync and retry.');
+          }
+          const { bytes, contentType } = await downloadDriveFileBytes(
+            token,
+            target.id,
+            target.mimeType,
+            controller.signal
+          );
+          if (controller.signal.aborted || authSessionGenRef.current !== capturedSessionGen) {
+            throw new DOMException('Offline pin cancelled', 'AbortError');
+          }
+          const shaHex = await computeSha256Hex(bytes);
+          if (controller.signal.aborted || authSessionGenRef.current !== capturedSessionGen) {
+            throw new DOMException('Offline pin cancelled', 'AbortError');
+          }
+          const after = await getDriveFileMetadata(token, target.id);
+          assertRemoteModifiedTimeUnchanged(
+            before.modifiedTime,
+            after.modifiedTime,
+            'File changed remotely or revision could not be verified after offline download. The snapshot was discarded.'
+          );
+          if (controller.signal.aborted || authSessionGenRef.current !== capturedSessionGen) {
+            throw new DOMException('Offline pin cancelled', 'AbortError');
+          }
+          const blob = new Blob([bytes], { type: contentType });
+          await commitOfflineBlobIfSessionCurrent({
+            fileId: target.id,
+            blob,
+            capturedSessionGen,
+            getCurrentSessionGen: () => authSessionGenRef.current,
+            saveBlob: saveOfflineBlob,
+            removeBlob: removeOfflineBlob,
+          });
+          if (authSessionGenRef.current !== capturedSessionGen || !mountedRef.current) {
+            return;
+          }
+          const hashPrefix = isGoogleWorkspaceNative(target.mimeType) ? 'export-sha256' : 'sha256';
+          const verification = target.md5Checksum
+            ? null
+            : createHashVerificationUpdate(target, `${hashPrefix}:${shaHex}`);
+          setFiles(prev =>
+            prev.map(f =>
+              f.id === id
+                ? {
+                    ...f,
+                    isOffline: true,
+                    ...(verification && !f.md5Checksum && f.modifiedTime === target.modifiedTime
+                      ? verification
+                      : {}),
+                  }
+                : f
+            )
+          );
+          showDriveToast(`"${target.name}" saved offline in IndexedDB.`);
+        } catch (err: any) {
+          if (authSessionGenRef.current !== capturedSessionGen || !mountedRef.current) {
+            return;
+          }
+          console.warn('Offline pin failed:', err);
+          showDriveToast(`Could not cache "${target.name}": ${err?.message || 'Download failed'}`);
+        } finally {
+          if (offlineAbortControllersRef.current.get(target.id) === controller) {
+            offlineAbortControllersRef.current.delete(target.id);
+          }
+        }
+      })();
+
+      inFlightPinsRef.current.set(target.id, pinPromise);
       try {
-        offlineAbortControllersRef.current.get(target.id)?.abort();const controller=new AbortController();offlineAbortControllersRef.current.set(target.id,controller);const before=await getDriveFileMetadata(token,target.id);if(before.modifiedTime&&before.modifiedTime!==target.modifiedTime)throw new Error('File changed remotely before offline download. Sync and retry.');const {bytes,contentType}=await downloadDriveFileBytes(token,target.id,target.mimeType,controller.signal);if(controller.signal.aborted)throw new DOMException('Offline pin cancelled','AbortError');const shaHex=await computeSha256Hex(bytes);const after=await getDriveFileMetadata(token,target.id);if(before.modifiedTime&&after.modifiedTime&&before.modifiedTime!==after.modifiedTime)throw new Error('File changed remotely during offline download. The snapshot was discarded.');const blob=new Blob([bytes],{type:contentType});await saveOfflineBlob(target.id,blob);
-        const hashPrefix = isGoogleWorkspaceNative(target.mimeType) ? 'export-sha256' : 'sha256';
-        const verification = target.md5Checksum
-          ? null
-          : createHashVerificationUpdate(target, `${hashPrefix}:${shaHex}`);
-        setFiles(prev =>
-          prev.map(f =>
-            f.id === id
-              ? {
-                  ...f,
-                  isOffline: true,
-                  ...(verification && !f.md5Checksum && f.modifiedTime === target.modifiedTime
-                    ? verification
-                    : {}),
-                }
-              : f
-          )
-        );
-        showDriveToast(`"${target.name}" saved offline in IndexedDB.`);
-      } catch (err: any) {
-        console.warn('Offline pin failed:', err);
-        showDriveToast(`Could not cache "${target.name}": ${err?.message || 'Download failed'}`);
-      } finally { offlineAbortControllersRef.current.delete(target.id); }
+        await pinPromise;
+      } finally {
+        if (inFlightPinsRef.current.get(target.id) === pinPromise) {
+          inFlightPinsRef.current.delete(target.id);
+        }
+      }
       return;
     }
 
@@ -1081,7 +1169,19 @@ export function useDriveApp() {
               failed++;
               continue;
             }
-            const before=await getDriveFileMetadata(token,file.id);if(before.modifiedTime&&before.modifiedTime!==file.modifiedTime){failed++;continue;}const {bytes}=await downloadDriveFileBytes(token,file.id,file.mimeType);const hex=await computeSha256Hex(bytes);const after=await getDriveFileMetadata(token,file.id);if(before.modifiedTime&&after.modifiedTime&&before.modifiedTime!==after.modifiedTime){failed++;continue;}
+            const before = await getDriveFileMetadata(token, file.id);
+            if (before.modifiedTime && before.modifiedTime !== file.modifiedTime) {
+              failed++;
+              continue;
+            }
+            const { bytes } = await downloadDriveFileBytes(token, file.id, file.mimeType);
+            const hex = await computeSha256Hex(bytes);
+            const after = await getDriveFileMetadata(token, file.id);
+            assertRemoteModifiedTimeUnchanged(
+              before.modifiedTime,
+              after.modifiedTime,
+              'File changed remotely or revision could not be verified after hash download.'
+            );
             hashed.set(file.id, createHashVerificationUpdate(file, `${prefix}:${hex}`));
             if (isWorkspace) exportedCount++;
             continue;
