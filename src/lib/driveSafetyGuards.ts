@@ -42,13 +42,15 @@ export interface MergeStateResult<T> {
   merged: T[];
   hasConflict: boolean;
   conflictedIds: string[];
+  hasLocalChangesToPersist: boolean;
 }
 
 /**
  * Pure 3-way merge for ID-keyed state arrays (`files`, `folders`).
  * - Non-overlapping edits/additions/deletions from both tabs are preserved.
  * - True same-item conflicts keep the newer committed remote entry and report
- *   `hasConflict: true` so the caller refuses to overwrite and prompts reload.
+ *   `hasConflict: true` so the caller reconciles UI state to the merged result
+ *   and informs the user.
  */
 export function mergeStateListsById<T extends { id: string }>(
   base: T[],
@@ -72,6 +74,8 @@ export function mergeStateListsById<T extends { id: string }>(
 
   const merged: T[] = [];
   const conflictedIds: string[] = [];
+  let hasLocalChangesToPersist = false;
+  let differsFromRemote = false;
 
   for (const id of orderedIds) {
     const b = baseById.get(id);
@@ -90,6 +94,8 @@ export function mergeStateListsById<T extends { id: string }>(
     const remoteChanged = rJson !== bJson;
 
     if (localChanged && !remoteChanged) {
+      hasLocalChangesToPersist = true;
+      differsFromRemote = true;
       if (l !== undefined) merged.push(l);
       continue;
     }
@@ -104,14 +110,238 @@ export function mergeStateListsById<T extends { id: string }>(
     if (r !== undefined) {
       merged.push(r);
     } else if (l !== undefined) {
+      // Remote deleted the item while local modified it; keep local edit and persist it.
+      hasLocalChangesToPersist = true;
+      differsFromRemote = true;
       merged.push(l);
     }
   }
 
   return {
-    merged,
+    merged: !differsFromRemote ? remote : merged,
     hasConflict: conflictedIds.length > 0,
     conflictedIds,
+    hasLocalChangesToPersist,
+  };
+}
+
+export interface ListPersistCoordinatorOptions<T extends { id: string }> {
+  saveIfRevision: (value: T[], expectedRevision: number) => Promise<number>;
+  loadWithRevision: () => Promise<{ value: T[] | null; revision: number }>;
+  isConflictError: (err: unknown) => boolean;
+  /**
+   * Brings UI state onto the merged result so stale conflicted state is never paired
+   * with a newer revision. If newer local edits arrived during the in-flight merge,
+   * `rebasedPending` carries those edits rebased onto `merged` (still keeping remote
+   * for conflicted items).
+   */
+  applyReconciledState: (
+    fromSnapshot: T[],
+    merged: T[],
+    pendingSnapshot: T[] | null,
+    rebasedPending: T[] | null
+  ) => void;
+  onMergedCleanly: () => void;
+  onConflict: (conflictedIds: string[], savedNonConflictingChanges: boolean) => void;
+  onExhaustedConflicts: () => void;
+  onError: (err: unknown) => void;
+  maxAttempts?: number;
+}
+
+export interface ListPersistCoordinator<T extends { id: string }> {
+  setBaseline(value: T[] | null, revision: number): void;
+  getRevision(): number;
+  getLastPersisted(): T[] | null;
+  enqueue(snapshot: T[]): Promise<void>;
+  whenIdle(): Promise<void>;
+}
+
+/**
+ * Serializes IndexedDB persistence for an ID-keyed list (`files` or `folders`) with
+ * atomic revision checks, 3-way conflict merging, immediate UI state reconciliation
+ * on conflict, and coalesced rebasing so rapid edits made during an in-flight merge
+ * are never lost and stale conflicted items are never re-saved with a newer revision.
+ */
+export function createListPersistCoordinator<T extends { id: string }>(
+  opts: ListPersistCoordinatorOptions<T>
+): ListPersistCoordinator<T> {
+  const maxAttempts = opts.maxAttempts ?? 3;
+  let lastPersisted: T[] | null = null;
+  let revision = 0;
+  let exhaustedWarned = false;
+  let skipSnapshot: T[] | null = null;
+  let pendingSnapshot: T[] | null = null;
+  let draining = false;
+  let idlePromise: Promise<void> = Promise.resolve();
+
+  const drain = async (initialSnapshot: T[]): Promise<void> => {
+    let activeSnapshot: T[] | null = initialSnapshot;
+    while (activeSnapshot !== null) {
+      if (activeSnapshot === lastPersisted || activeSnapshot === skipSnapshot) {
+        activeSnapshot = pendingSnapshot;
+        pendingSnapshot = null;
+        continue;
+      }
+
+      const startingSnapshot = activeSnapshot;
+      let expectedRev = revision;
+      let baseSnapshot = lastPersisted ?? [];
+      let localSnapshot = startingSnapshot;
+      let candidate = startingSnapshot;
+      let hasLocalToPersist = true;
+      let lastRemote: T[] | null = null;
+      let lastRemoteRev: number | null = null;
+      const allConflictedIds = new Set<string>();
+      let persistedThisPass = false;
+      let succeeded = false;
+
+      try {
+        for (let attempt = 0; attempt < maxAttempts; attempt++) {
+          try {
+            const nextRev = await opts.saveIfRevision(candidate, expectedRev);
+            revision = nextRev;
+            lastPersisted = candidate;
+            persistedThisPass = true;
+            succeeded = true;
+            break;
+          } catch (err) {
+            if (!opts.isConflictError(err)) {
+              throw err;
+            }
+            const latest = await opts.loadWithRevision();
+            const remote = latest.value ?? [];
+            const mergeRes = mergeStateListsById(baseSnapshot, localSnapshot, remote);
+            for (const id of mergeRes.conflictedIds) {
+              allConflictedIds.add(id);
+            }
+            baseSnapshot = remote;
+            localSnapshot = mergeRes.merged;
+            candidate = mergeRes.merged;
+            expectedRev = latest.revision;
+            lastRemote = remote;
+            lastRemoteRev = latest.revision;
+            hasLocalToPersist = mergeRes.hasLocalChangesToPersist;
+
+            if (!hasLocalToPersist) {
+              // Conflict resolved completely to remote: no IDB write needed, and we
+              // still reconcile UI state below before advancing to any pending edit.
+              revision = lastRemoteRev;
+              lastPersisted = lastRemote;
+              succeeded = true;
+              break;
+            }
+          }
+        }
+
+        if (!succeeded) {
+          // Exhausted retries: align baseline with the newest remote we actually read,
+          // and reconcile UI state to `candidate` so stale conflicted items cannot be
+          // re-saved under the newer revision.
+          if (lastRemote !== null && lastRemoteRev !== null) {
+            revision = lastRemoteRev;
+            lastPersisted = lastRemote;
+            if (candidate !== lastRemote) {
+              skipSnapshot = candidate;
+            }
+          }
+        } else if (allConflictedIds.size === 0) {
+          exhaustedWarned = false;
+        }
+
+        const nextPendingRaw = pendingSnapshot;
+        pendingSnapshot = null;
+        let nextToProcess: T[] | null = null;
+        let rebasedPending: T[] | null = null;
+
+        if (candidate !== startingSnapshot) {
+          if (
+            nextPendingRaw !== null &&
+            nextPendingRaw !== startingSnapshot &&
+            nextPendingRaw !== candidate
+          ) {
+            const rebaseRes = mergeStateListsById(startingSnapshot, nextPendingRaw, candidate);
+            for (const id of rebaseRes.conflictedIds) {
+              allConflictedIds.add(id);
+            }
+            rebasedPending = rebaseRes.merged;
+            if (rebasedPending !== candidate && rebasedPending !== lastPersisted) {
+              nextToProcess = rebasedPending;
+              skipSnapshot = null;
+            }
+          }
+          opts.applyReconciledState(startingSnapshot, candidate, nextPendingRaw, rebasedPending);
+        } else if (
+          nextPendingRaw !== null &&
+          nextPendingRaw !== startingSnapshot &&
+          nextPendingRaw !== lastPersisted
+        ) {
+          nextToProcess = nextPendingRaw;
+        }
+
+        if (allConflictedIds.size > 0) {
+          opts.onConflict(Array.from(allConflictedIds), persistedThisPass);
+        } else if (!succeeded) {
+          if (!exhaustedWarned) {
+            exhaustedWarned = true;
+            opts.onExhaustedConflicts();
+          }
+        } else if (candidate !== startingSnapshot) {
+          opts.onMergedCleanly();
+        }
+
+        activeSnapshot = nextToProcess;
+      } catch (err) {
+        opts.onError(err);
+        const nextPendingRaw = pendingSnapshot;
+        pendingSnapshot = null;
+        // Avoid spinning on the exact failing snapshot; only retry if a newer edit arrived.
+        activeSnapshot =
+          nextPendingRaw !== null && nextPendingRaw !== startingSnapshot ? nextPendingRaw : null;
+      }
+    }
+  };
+
+  const enqueue = (snapshot: T[]): Promise<void> => {
+    if (snapshot === lastPersisted || snapshot === skipSnapshot) {
+      return idlePromise;
+    }
+    skipSnapshot = null;
+    if (draining) {
+      pendingSnapshot = snapshot;
+      return idlePromise;
+    }
+    draining = true;
+    idlePromise = drain(snapshot).finally(() => {
+      draining = false;
+      if (pendingSnapshot !== null) {
+        const next = pendingSnapshot;
+        pendingSnapshot = null;
+        if (next !== lastPersisted && next !== skipSnapshot) {
+          void enqueue(next);
+        }
+      }
+    });
+    return idlePromise;
+  };
+
+  return {
+    setBaseline(value, nextRevision) {
+      lastPersisted = value;
+      revision = nextRevision;
+      exhaustedWarned = false;
+      skipSnapshot = null;
+      pendingSnapshot = null;
+    },
+    getRevision() {
+      return revision;
+    },
+    getLastPersisted() {
+      return lastPersisted;
+    },
+    enqueue,
+    whenIdle() {
+      return idlePromise;
+    },
   };
 }
 
