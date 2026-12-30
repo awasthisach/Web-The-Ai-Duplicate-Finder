@@ -45,6 +45,7 @@ import {
 } from '../lib/appDb';
 import { createHashVerificationUpdate, requiresLiveDriveHashVerification } from '../lib/duplicateVerification';
 import { createUniqueId } from '../lib/uniqueId';
+import { checkMoveAuthGuard } from '../lib/driveSafetyGuards';
 
 const LEGACY_LS_FILES = 'drive_app_files_v2';
 const LEGACY_LS_FOLDERS = 'drive_app_folders_v2';
@@ -769,15 +770,18 @@ export function useDriveApp() {
 
     const idSet = new Set(fileIds);
     const targets = files.filter(f => idSet.has(f.id));
-    const driveTargets = targets.filter(f => f.isGoogleDriveItem);
+    const driveTargets = targets.filter(f => f.isGoogleDriveItem && !DEMO_FILE_IDS.has(f.id));
 
-    const token =
-      driveTargets.length > 0 && googleAccessToken
-        ? await ensureValidToken()
-        : null;
-
-    if (driveTargets.length > 0 && googleAccessToken && !token) {
-      showDriveToast('Sign in expired. Please reconnect Google Drive to move files.');
+    const token = driveTargets.length > 0 ? await ensureValidToken() : null;
+    const authGuard = checkMoveAuthGuard({
+      targets,
+      token,
+      hadGoogleSession: Boolean(googleAccessToken || isGoogleConnected),
+    });
+    if (!authGuard.allowed) {
+      showDriveToast(authGuard.message);
+      setAuthErrorMessage(authGuard.message);
+      setAuthErrorModalOpen(true);
       return [];
     }
 
@@ -787,7 +791,7 @@ export function useDriveApp() {
         : `batch-${Date.now()}`;
     const timestamp = new Date().toISOString();
 
-    if (token && driveTargets.length > 0) {
+    if (authGuard.mode === 'drive' && token) {
       let resolvedParentId = targetFolderId;
       if (!resolvedParentId) {
         try {
