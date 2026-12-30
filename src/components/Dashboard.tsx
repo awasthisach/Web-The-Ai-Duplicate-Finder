@@ -187,7 +187,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
               </p>
               {driveTruncated && (
                 <p className="text-[10px] text-amber-700 dark:text-amber-400 mt-1 font-medium">
-                  List may be incomplete (sync capped at {syncCap.toLocaleString()} files). Use type filters to narrow.
+                  Synced {files.filter(f => f.isGoogleDriveItem).length.toLocaleString()} file(s) (sync capped at {syncCap.toLocaleString()}). Duplicate detection is incomplete when capped — use type filters to narrow.
                 </p>
               )}
             </div>
@@ -228,14 +228,24 @@ export const Dashboard: React.FC<DashboardProps> = ({
         </div>
       ) : isDemoDrive ? (
         <div role="status" className="rounded-2xl p-4 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 flex flex-col gap-1">
-          <span className="text-sm font-bold text-amber-900 dark:text-amber-200">Demo Workspace · Local only</span>
-          <p className="text-[11px] text-amber-800 dark:text-amber-300">Sample files are shown for demonstration. Uploads and folders stay in this browser; no Google Drive account is connected.</p>
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="text-sm font-bold text-amber-900 dark:text-amber-200">Demo Workspace · Local only</span>
+            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-200/80 dark:bg-amber-900/60 text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-700">
+              Demo
+            </span>
+          </div>
+          <p className="text-[11px] text-amber-800 dark:text-amber-300">Sample files stay in memory only and are not saved to IndexedDB. No Google Drive account is connected.</p>
         </div>
       ) : (
         <div className="rounded-2xl p-4 bg-gradient-to-r from-blue-50/70 to-zinc-50 dark:from-blue-950/20 dark:to-zinc-900 border border-blue-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <h4 className="text-sm font-bold">Connect Google Drive</h4>
-            <p className="text-[11px] text-zinc-600 dark:text-zinc-400">Sign in to sync, search, organize with Move, and upload to Drive.</p>
+            <div className="flex items-center gap-2 flex-wrap">
+              <h4 className="text-sm font-bold">Connect Google Drive</h4>
+              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-800">
+                Demo
+              </span>
+            </div>
+            <p className="text-[11px] text-zinc-600 dark:text-zinc-400">Sample files are shown in memory only (not saved to IndexedDB). Sign in to sync, search, organize with Move, and upload to Drive.</p>
           </div>
           <div className="flex gap-2">
             {onConnectGoogleDrive && (

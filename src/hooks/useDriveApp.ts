@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { DriveFile, FolderItem, VaultFile, AppTab, UserProfile } from '../types';
 import { INITIAL_DEMO_FILES, INITIAL_FOLDERS, DEMO_FILE_IDS, DEMO_FOLDER_IDS } from '../lib/demoData';
-import { mergeDriveFiles } from '../lib/driveSync';
+import { mergeDriveFiles, mergeDriveFolders, filterNonDemoItems } from '../lib/driveSync';
 import {
   googleSignIn,
   signInWithGsi,
@@ -38,7 +38,7 @@ import { isGoogleWorkspaceNative } from '../lib/duplicateEngine';
 import { computeSha256Hex } from '../lib/vaultCrypto';
 import { getOfflineBlob, saveOfflineBlob, removeOfflineBlob, removeOfflineBlobs } from '../lib/offlineCache';
 import {
-  loadAppState,
+  AppStateConflictError,
   loadAppStateWithRevision,
   saveAppStateIfRevision,
   saveAppState,
@@ -56,6 +56,7 @@ import {
   clearDriveOfflineCacheOnSignOut,
   commitOfflineBlobIfSessionCurrent,
 } from '../lib/reliabilityGuards';
+import { createRevisionedStatePersister, RevisionedPersister } from '../lib/idbRevisionCoordinator';
 
 const LEGACY_LS_FILES = 'drive_app_files_v2';
 const LEGACY_LS_FOLDERS = 'drive_app_folders_v2';
@@ -96,7 +97,9 @@ export function useDriveApp() {
   const [vaultFiles, setVaultFiles] = useState<VaultFile[]>([]);
   const vaultFilesRef = useRef<VaultFile[]>([]);
   const vaultMutationQueueRef = useRef<Promise<void>>(Promise.resolve());
-  const syncGenerationRef=useRef(0); const syncAbortRef=useRef<AbortController|null>(null); const mountedRef=useRef(true); const filesRef=useRef<DriveFile[]>(INITIAL_DEMO_FILES); const offlineAbortControllersRef=useRef(new Map<string,AbortController>()); const authSessionGenRef=useRef(0); const inFlightPinsRef=useRef(new Map<string,Promise<unknown>>()); const vaultRevisionRef=useRef(0); const filesRevisionRef=useRef(0);
+  const syncGenerationRef=useRef(0); const syncAbortRef=useRef<AbortController|null>(null); const mountedRef=useRef(true); const filesRef=useRef<DriveFile[]>(INITIAL_DEMO_FILES); const offlineAbortControllersRef=useRef(new Map<string,AbortController>()); const authSessionGenRef=useRef(0); const inFlightPinsRef=useRef(new Map<string,Promise<unknown>>()); const vaultRevisionRef=useRef(0);
+  const filesPersisterRef = useRef<RevisionedPersister<DriveFile> | null>(null);
+  const foldersPersisterRef = useRef<RevisionedPersister<FolderItem> | null>(null);
   const [dbHydrated, setDbHydrated] = useState<boolean>(false);
   const [vaultHydrated, setVaultHydrated] = useState<boolean>(false);
   const [vaultHydrationFailed, setVaultHydrationFailed] = useState<boolean>(false);
@@ -195,6 +198,64 @@ export function useDriveApp() {
     [markAuthExpired]
   );
 
+  const getFilesPersister = useCallback((): RevisionedPersister<DriveFile> => {
+    if (!filesPersisterRef.current) {
+      filesPersisterRef.current = createRevisionedStatePersister<DriveFile>({
+        saveIfRevision: (value, expectedRevision) =>
+          saveAppStateIfRevision('files', value, expectedRevision),
+        loadWithRevision: () => loadAppStateWithRevision<DriveFile[]>('files'),
+        isConflictError: err => err instanceof AppStateConflictError,
+        onConflict: ({ mergedValue, savedUserChanges, isLatest }) => {
+          if (mountedRef.current && savedUserChanges && isLatest) {
+            setFiles(prev => {
+              const demoItems = prev.filter(item => DEMO_FILE_IDS.has(item.id));
+              return demoItems.length > 0 ? [...mergedValue, ...demoItems] : mergedValue;
+            });
+          }
+          showDriveToast(
+            savedUserChanges
+              ? 'File state changed in another tab. Refreshed revision and merged your changes.'
+              : 'File state changed in another tab. Refreshed revision — your latest change was NOT saved yet; retry before reloading.'
+          );
+        },
+        onError: err => {
+          console.warn('Failed to persist files to IndexedDB:', err);
+          showDriveToast('Warning: could not save file metadata to local storage.');
+        },
+      });
+    }
+    return filesPersisterRef.current;
+  }, [showDriveToast]);
+
+  const getFoldersPersister = useCallback((): RevisionedPersister<FolderItem> => {
+    if (!foldersPersisterRef.current) {
+      foldersPersisterRef.current = createRevisionedStatePersister<FolderItem>({
+        saveIfRevision: (value, expectedRevision) =>
+          saveAppStateIfRevision('folders', value, expectedRevision),
+        loadWithRevision: () => loadAppStateWithRevision<FolderItem[]>('folders'),
+        isConflictError: err => err instanceof AppStateConflictError,
+        onConflict: ({ mergedValue, savedUserChanges, isLatest }) => {
+          if (mountedRef.current && savedUserChanges && isLatest) {
+            setFolders(prev => {
+              const demoItems = prev.filter(item => DEMO_FOLDER_IDS.has(item.id));
+              return demoItems.length > 0 ? [...mergedValue, ...demoItems] : mergedValue;
+            });
+          }
+          showDriveToast(
+            savedUserChanges
+              ? 'Folders changed in another tab. Refreshed revision and merged your changes.'
+              : 'Folders changed in another tab. Refreshed revision — your latest change was NOT saved yet; retry before reloading.'
+          );
+        },
+        onError: err => {
+          console.warn('Failed to persist folders to IndexedDB:', err);
+          showDriveToast('Warning: could not save folders to local storage.');
+        },
+      });
+    }
+    return foldersPersisterRef.current;
+  }, [showDriveToast]);
+
   useEffect(()=>()=>{mountedRef.current=false;syncGenerationRef.current+=1;syncAbortRef.current?.abort();for(const c of offlineAbortControllersRef.current.values())c.abort();offlineAbortControllersRef.current.clear();if(toastTimerRef.current)clearTimeout(toastTimerRef.current)},[]);
 
   // Hydrate persisted state from IndexedDB (with one-time legacy localStorage migration)
@@ -202,45 +263,69 @@ export function useDriveApp() {
     let cancelled = false;
     (async () => {
       try {
-        const [dbFilesState, dbFolders, dbVaultState] = await Promise.all([
+        const [dbFilesState, dbFoldersState, dbVaultState] = await Promise.all([
           loadAppStateWithRevision<DriveFile[]>('files'),
-          loadAppState<FolderItem[]>('folders'),
+          loadAppStateWithRevision<FolderItem[]>('folders'),
           loadAppStateWithRevision<VaultFile[]>('vault'),
         ]);
         if (cancelled) return;
-        filesRevisionRef.current = dbFilesState.revision;
         vaultRevisionRef.current = dbVaultState.revision;
 
         let filesToHydrate = dbFilesState.value;
+        let filesBaselineRev = dbFilesState.revision;
         if (!filesToHydrate) {
           let legacy: string | null = null;
           try { legacy = localStorage.getItem(LEGACY_LS_FILES); } catch {}
           if (legacy) {
             try { filesToHydrate = JSON.parse(legacy) as DriveFile[]; } catch {}
             if (filesToHydrate) {
-              await saveAppState('files', filesToHydrate);
+              const nonDemoLegacy = filterNonDemoItems(filesToHydrate, DEMO_FILE_IDS);
+              filesBaselineRev = await saveAppStateIfRevision('files', nonDemoLegacy, dbFilesState.revision);
+              filesToHydrate = nonDemoLegacy;
               try { localStorage.removeItem(LEGACY_LS_FILES); } catch {}
             }
           }
         }
-        const verifiedFiles = await validateOfflineFlags(filesToHydrate || INITIAL_DEMO_FILES);
-        if (cancelled) return;
-        setFiles(verifiedFiles);
-
-        if (dbFolders) {
-          setFolders(dbFolders);
+        if (filesToHydrate) {
+          const verifiedFiles = await validateOfflineFlags(filesToHydrate);
+          if (cancelled) return;
+          getFilesPersister().setBaseline(
+            filterNonDemoItems(filesToHydrate, DEMO_FILE_IDS),
+            filesBaselineRev
+          );
+          setFiles(verifiedFiles);
         } else {
+          // Keep demo data strictly in memory; never persist INITIAL_DEMO_FILES to IndexedDB.
+          getFilesPersister().setBaseline([], filesBaselineRev);
+          setFiles(INITIAL_DEMO_FILES);
+        }
+
+        let foldersToHydrate = dbFoldersState.value;
+        let foldersBaselineRev = dbFoldersState.revision;
+        if (!foldersToHydrate) {
           let legacy: string | null = null;
           try { legacy = localStorage.getItem(LEGACY_LS_FOLDERS); } catch {}
           if (legacy) {
             let legacyFolders: FolderItem[] | null = null;
             try { legacyFolders = JSON.parse(legacy) as FolderItem[]; } catch {}
             if (legacyFolders) {
-              await saveAppState('folders', legacyFolders);
-              setFolders(legacyFolders);
+              const nonDemoLegacy = filterNonDemoItems(legacyFolders, DEMO_FOLDER_IDS);
+              foldersBaselineRev = await saveAppStateIfRevision('folders', nonDemoLegacy, dbFoldersState.revision);
+              foldersToHydrate = nonDemoLegacy;
               try { localStorage.removeItem(LEGACY_LS_FOLDERS); } catch {}
             }
           }
+        }
+        if (foldersToHydrate) {
+          getFoldersPersister().setBaseline(
+            filterNonDemoItems(foldersToHydrate, DEMO_FOLDER_IDS),
+            foldersBaselineRev
+          );
+          setFolders(foldersToHydrate);
+        } else {
+          // Keep demo folders strictly in memory; never persist INITIAL_FOLDERS to IndexedDB.
+          getFoldersPersister().setBaseline([], foldersBaselineRev);
+          setFolders(INITIAL_FOLDERS);
         }
 
         if (dbVaultState.value) {
@@ -275,18 +360,19 @@ export function useDriveApp() {
     return () => {
       cancelled = true;
     };
-  }, [showDriveToast]);
+  }, [getFilesPersister, getFoldersPersister, showDriveToast]);
 
-  // Persist changes to IndexedDB after initial hydration
-  useEffect(()=>{if(!dbHydrated)return;saveAppStateIfRevision('files',files,filesRevisionRef.current).then(r=>{filesRevisionRef.current=r}).catch(err=>{console.warn('Failed to persist files to IndexedDB:',err);showDriveToast('File state changed in another tab. Reload to reconcile the latest state.')})},[files,dbHydrated,showDriveToast]);
+  // Persist changes to IndexedDB with revision checks, skipping unchanged hydrated snapshots
+  // and keeping in-memory demo data out of IndexedDB.
+  useEffect(() => {
+    if (!dbHydrated) return;
+    void getFilesPersister().persist(filterNonDemoItems(files, DEMO_FILE_IDS));
+  }, [files, dbHydrated, getFilesPersister]);
 
   useEffect(() => {
     if (!dbHydrated) return;
-    saveAppState('folders', folders).catch(err => {
-      console.warn('Failed to persist folders to IndexedDB:', err);
-      showDriveToast('Warning: could not save folders to local storage.');
-    });
-  }, [folders, dbHydrated, showDriveToast]);
+    void getFoldersPersister().persist(filterNonDemoItems(folders, DEMO_FOLDER_IDS));
+  }, [folders, dbHydrated, getFoldersPersister]);
 
   // Vault mutations persist transactionally through commitVaultFiles. Do not add
   // a second state-driven writer here: it could race the serialized queue and
@@ -365,7 +451,7 @@ export function useDriveApp() {
           );
 
         // Purge offline snapshots when their Drive revision changes or disappears.
-        if(!isCurrent())return;const { staleOfflineIds } = mergeDriveFiles(filesRef.current, fetchedFiles);
+        if(!isCurrent())return;const { files: mergedFiles, staleOfflineIds } = mergeDriveFiles(filesRef.current, fetchedFiles);
         if (staleOfflineIds.length > 0&&isCurrent()) {
           try {
             await removeOfflineBlobs(staleOfflineIds);
@@ -379,7 +465,7 @@ export function useDriveApp() {
         if(!isCurrent())return;setFiles(prev=>mergeDriveFiles(prev,fetchedFiles).files);
 
         if(!isCurrent())return;if(fetchedFolders!==null){
-          setFolders(fetchedFolders);
+          setFolders(prev=>mergeDriveFolders(prev,fetchedFolders,mergedFiles));
         }
         setSharedDrives(drives);
 
@@ -388,8 +474,11 @@ export function useDriveApp() {
           status: 'Synced',
           lastSyncedAt: new Date().toLocaleTimeString(),
         });
+        const baseMsg = `Synced ${fetchedFiles.length.toLocaleString()} file(s)${fetchedFolders ? ` and ${fetchedFolders.length} folder(s)` : ''} from Google Drive.`;
         showDriveToast(
-          `Synced ${fetchedFiles.length} file(s)${fetchedFolders ? ` and ${fetchedFolders.length} folder(s)` : ''} from Google Drive.`
+          isTruncated
+            ? `${baseMsg} Capped at ${SYNC_MAX_FILES.toLocaleString()} — duplicate detection is incomplete; use type filters to narrow.`
+            : baseMsg
         );
       } catch(err:any){if(!isCurrent())return;console.warn('Sync failed:',err);
         const msg = err?.message || 'Failed to sync Google Drive files';
