@@ -58,7 +58,30 @@ import {
 const LEGACY_LS_FILES = 'drive_app_files_v2';
 const LEGACY_LS_FOLDERS = 'drive_app_folders_v2';
 const LEGACY_LS_VAULT = 'drive_app_vault_v2';
+const EXPLICIT_SIGNOUT_LS_KEY = 'drive_explicit_signout_v1';
 export const SYNC_MAX_FILES = 5000;
+
+function readExplicitSignOutFlag(): boolean {
+  try {
+    if (typeof localStorage === 'undefined') return false;
+    return localStorage.getItem(EXPLICIT_SIGNOUT_LS_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeExplicitSignOutFlag(signedOut: boolean): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    if (signedOut) {
+      localStorage.setItem(EXPLICIT_SIGNOUT_LS_KEY, '1');
+    } else {
+      localStorage.removeItem(EXPLICIT_SIGNOUT_LS_KEY);
+    }
+  } catch {
+    // Ignore storage restrictions
+  }
+}
 
 async function validateOfflineFlags(files: DriveFile[]): Promise<DriveFile[]> {
   return Promise.all(files.map(async file => {
@@ -144,6 +167,7 @@ export function useDriveApp() {
   const authSessionRef = useRef<number>(0);
   const isGoogleSessionActiveRef = useRef<boolean>(false);
   const hideDemoInUiRef = useRef<boolean>(false);
+  const explicitSignOutRef = useRef<boolean>(readExplicitSignOutFlag());
   const offlinePinControllersRef = useRef<Map<string, AbortController>>(new Map());
   const inFlightOfflineWritesRef = useRef<Map<string, Promise<unknown>>>(new Map());
   const filesRef = useRef<DriveFile[]>(INITIAL_DEMO_FILES);
@@ -212,6 +236,8 @@ export function useDriveApp() {
       filterItemsForUi(items, {
         isGoogleSessionActive: isGoogleSessionActiveRef.current,
         hideDemoItems: hideDemoInUiRef.current,
+        allowOfflineDriveItems: !explicitSignOutRef.current,
+        isOfflinePinned: file => file.isOffline === true,
         demoIds: DEMO_FILE_IDS,
         isDriveItem: file => Boolean(file.isGoogleDriveItem),
       }),
@@ -390,13 +416,18 @@ export function useDriveApp() {
           const visibleVerifiedFiles = offlineFlagsChanged
             ? filterFilesForUi(verifiedFiles)
             : visibleHydratedFiles;
+          // Never treat a Drive item hidden by validateOfflineFlags (missing blob)
+          // as a user deletion in appState['files']; only persist offline flag flips
+          // on items that remain visible in the UI.
+          const visibleVerifiedIds = new Set(visibleVerifiedFiles.map(f => f.id));
+          const visibleBaseline = visibleHydratedFiles.filter(f => visibleVerifiedIds.has(f.id));
           const visibleOfflineChanged =
-            visibleVerifiedFiles.length !== visibleHydratedFiles.length ||
-            visibleVerifiedFiles.some((f, idx) => f !== visibleHydratedFiles[idx]);
+            visibleVerifiedFiles.length !== visibleBaseline.length ||
+            visibleVerifiedFiles.some((f, idx) => f !== visibleBaseline[idx]);
           getFilesCoordinator().setBaseline(
             filesToHydrate,
             filesBaselineRev,
-            visibleOfflineChanged ? visibleHydratedFiles : visibleVerifiedFiles
+            visibleOfflineChanged ? visibleBaseline : visibleVerifiedFiles
           );
           filesRef.current = visibleVerifiedFiles;
           setFiles(visibleVerifiedFiles);
@@ -676,6 +707,8 @@ export function useDriveApp() {
       async (user, token) => {
         isGoogleSessionActiveRef.current = true;
         hideDemoInUiRef.current = false;
+        explicitSignOutRef.current = false;
+        writeExplicitSignOutFlag(false);
         abortAllOfflinePins();
         setFiles(prev => prev.filter(file => !DEMO_FILE_IDS.has(file.id)));
         setFolders(prev => prev.filter(folder => !DEMO_FOLDER_IDS.has(folder.id)));
@@ -721,6 +754,8 @@ export function useDriveApp() {
 
       isGoogleSessionActiveRef.current = true;
       hideDemoInUiRef.current = false;
+      explicitSignOutRef.current = false;
+      writeExplicitSignOutFlag(false);
       abortAllOfflinePins();
       setFiles(prev => prev.filter(file => !DEMO_FILE_IDS.has(file.id)));
       setFolders(prev => prev.filter(folder => !DEMO_FOLDER_IDS.has(folder.id)));
@@ -764,6 +799,8 @@ export function useDriveApp() {
 
       isGoogleSessionActiveRef.current = true;
       hideDemoInUiRef.current = false;
+      explicitSignOutRef.current = false;
+      writeExplicitSignOutFlag(false);
       abortAllOfflinePins();
       setFiles(prev => prev.filter(file => !DEMO_FILE_IDS.has(file.id)));
       setFolders(prev => prev.filter(folder => !DEMO_FOLDER_IDS.has(folder.id)));
@@ -797,6 +834,8 @@ export function useDriveApp() {
     try {
       isGoogleSessionActiveRef.current = false;
       hideDemoInUiRef.current = true;
+      explicitSignOutRef.current = true;
+      writeExplicitSignOutFlag(true);
       invalidatePendingSync();
       abortAllOfflinePins();
       const driveFileIds = filesRef.current.filter(f => f.isGoogleDriveItem || DEMO_FILE_IDS.has(f.id)).map(f => f.id);

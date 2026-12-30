@@ -10,6 +10,7 @@ interface TestFile {
   name: string;
   parents?: string[];
   isGoogleDriveItem?: boolean;
+  isOffline?: boolean;
 }
 
 interface TestFolder {
@@ -309,5 +310,100 @@ describe('Bug B reload hydration — signed-out Drive metadata visibility & coor
       isDriveItem: f => Boolean(f.isGoogleDriveItem),
     });
     expect(visibleAfterSignOut.map(f => f.id)).toEqual(['local-1']);
+  });
+
+  it('keeps offline-pinned Drive files visible while hiding unpinned Drive files on reload without explicit sign-out', () => {
+    const raw: TestFile[] = [
+      { id: 'local-1', name: 'Local.txt', isOffline: false },
+      { id: 'drive-pinned', name: 'PinnedReal.txt', isGoogleDriveItem: true, isOffline: true },
+      { id: 'drive-unpinned', name: 'Private.pdf', isGoogleDriveItem: true, isOffline: false },
+    ];
+
+    const visibleWithoutSignOut = filterItemsForUi(raw, {
+      isGoogleSessionActive: false,
+      hideDemoItems: false,
+      allowOfflineDriveItems: true,
+      isOfflinePinned: f => f.isOffline === true,
+      demoIds: DEMO_FILE_IDS,
+      isDriveItem: f => Boolean(f.isGoogleDriveItem),
+    });
+    expect(visibleWithoutSignOut.map(f => f.id)).toEqual(['local-1', 'drive-pinned']);
+
+    const visibleAfterExplicitSignOut = filterItemsForUi(raw, {
+      isGoogleSessionActive: false,
+      hideDemoItems: true,
+      allowOfflineDriveItems: false,
+      isOfflinePinned: f => f.isOffline === true,
+      demoIds: DEMO_FILE_IDS,
+      isDriveItem: f => Boolean(f.isGoogleDriveItem),
+    });
+    expect(visibleAfterExplicitSignOut.map(f => f.id)).toEqual(['local-1']);
+  });
+
+  it('does not delete a Drive file record from IndexedDB when validateOfflineFlags drops its missing-blob offline flag on signed-out reload', async () => {
+    const rawDbFiles: TestFile[] = [
+      { id: 'local-1', name: 'LocalMissing.txt', isGoogleDriveItem: false, isOffline: true },
+      { id: 'real-missing', name: 'DriveMissing.txt', isGoogleDriveItem: true, isOffline: true },
+      { id: 'real-pinned', name: 'PinnedReal.txt', isGoogleDriveItem: true, isOffline: true },
+    ];
+    // Simulated validateOfflineFlags result: local-1 & real-missing lost their blobs, real-pinned kept it.
+    const verifiedFiles: TestFile[] = [
+      { ...rawDbFiles[0], isOffline: false },
+      { ...rawDbFiles[1], isOffline: false },
+      rawDbFiles[2],
+    ];
+
+    let idbValue = rawDbFiles;
+    let idbRev = 4;
+    const filter = (items: TestFile[]) =>
+      filterItemsForUi(items, {
+        isGoogleSessionActive: false,
+        hideDemoItems: false,
+        allowOfflineDriveItems: true,
+        isOfflinePinned: f => f.isOffline === true,
+        demoIds: DEMO_FILE_IDS,
+        isDriveItem: f => Boolean(f.isGoogleDriveItem),
+      });
+
+    const coordinator = createListPersistCoordinator<TestFile>({
+      filterForUi: filter,
+      saveIfRevision: async (value, expectedRev) => {
+        if (expectedRev !== idbRev) throw new FakeConflictError();
+        idbRev += 1;
+        idbValue = value;
+        return idbRev;
+      },
+      loadWithRevision: async () => ({ value: idbValue, revision: idbRev }),
+      isConflictError: err => err instanceof FakeConflictError,
+      applyReconciledState: vi.fn(),
+      onMergedCleanly: vi.fn(),
+      onConflict: vi.fn(),
+      onExhaustedConflicts: vi.fn(),
+      onError: vi.fn(),
+    });
+
+    const visibleHydratedFiles = filter(rawDbFiles);
+    const visibleVerifiedFiles = filter(verifiedFiles);
+    const visibleVerifiedIds = new Set(visibleVerifiedFiles.map(f => f.id));
+    const visibleBaseline = visibleHydratedFiles.filter(f => visibleVerifiedIds.has(f.id));
+    const visibleOfflineChanged =
+      visibleVerifiedFiles.length !== visibleBaseline.length ||
+      visibleVerifiedFiles.some((f, idx) => f !== visibleBaseline[idx]);
+
+    coordinator.setBaseline(
+      rawDbFiles,
+      idbRev,
+      visibleOfflineChanged ? visibleBaseline : visibleVerifiedFiles
+    );
+
+    await coordinator.enqueue(visibleVerifiedFiles);
+
+    expect(visibleVerifiedFiles.map(f => f.id)).toEqual(['local-1', 'real-pinned']);
+    // local-1's offline flag flipped to false, real-missing was PRESERVED (never deleted), real-pinned stayed true.
+    expect(idbValue).toEqual([
+      { id: 'local-1', name: 'LocalMissing.txt', isGoogleDriveItem: false, isOffline: false },
+      { id: 'real-missing', name: 'DriveMissing.txt', isGoogleDriveItem: true, isOffline: true },
+      { id: 'real-pinned', name: 'PinnedReal.txt', isGoogleDriveItem: true, isOffline: true },
+    ]);
   });
 });

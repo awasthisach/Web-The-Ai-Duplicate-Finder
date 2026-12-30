@@ -548,3 +548,164 @@ test('does not expose old authenticated Drive metadata after signed-out reload w
   expect(after.filesRev).toBe(seeded.filesRev);
   expect(after.foldersRev).toBe(seeded.foldersRev);
 });
+
+async function seedPinnedDriveFile(page: import('@playwright/test').Page) {
+  return page.evaluate(async () => {
+    const openDb = (name: string, version: number, storeName: string) =>
+      new Promise<IDBDatabase>((resolve, reject) => {
+        const request = indexedDB.open(name, version);
+        request.onupgradeneeded = () => {
+          if (!request.result.objectStoreNames.contains(storeName)) {
+            request.result.createObjectStore(storeName);
+          }
+        };
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+
+    const offlineDb = await openDb('DriveSemanticOfflineDB', 1, 'offlineBlobs');
+    await new Promise<void>((resolve, reject) => {
+      const tx = offlineDb.transaction('offlineBlobs', 'readwrite');
+      tx.objectStore('offlineBlobs').put(new Blob(['hello'], { type: 'text/plain' }), 'real-1');
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+    });
+    offlineDb.close();
+
+    const appDb = await openDb('DriveSemanticAppDB', 2, 'appState');
+    const currentRev = await new Promise<number>(resolve => {
+      const req = appDb.transaction('appState', 'readonly').objectStore('appState').get('files__rev');
+      req.onsuccess = () => resolve(typeof req.result === 'number' ? req.result : 0);
+      req.onerror = () => resolve(0);
+    });
+    const nextRev = currentRev + 1;
+    await new Promise<void>((resolve, reject) => {
+      const tx = appDb.transaction('appState', 'readwrite');
+      const store = tx.objectStore('appState');
+      store.put(
+        [
+          {
+            id: 'real-1',
+            name: 'PinnedReal.txt',
+            mimeType: 'text/plain',
+            size: 5,
+            modifiedTime: '2026-12-29T00:00:00.000Z',
+            createdTime: '2026-12-29T00:00:00.000Z',
+            category: 'document',
+            isOffline: true,
+            isEncrypted: false,
+            contentHash: '',
+            tags: [],
+            semanticSummary: '',
+            starred: false,
+            isGoogleDriveItem: true,
+            parents: [],
+          },
+        ],
+        'files'
+      );
+      store.put(nextRev, 'files__rev');
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+    });
+    appDb.close();
+    return nextRev;
+  });
+}
+
+async function readPinnedDriveRecordState(page: import('@playwright/test').Page) {
+  return page.evaluate(async () => {
+    const appDb = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('DriveSemanticAppDB', 2);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const readApp = (key: string) =>
+      new Promise<unknown>(resolve => {
+        const req = appDb.transaction('appState', 'readonly').objectStore('appState').get(key);
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => resolve(undefined);
+      });
+    const files = (await readApp('files')) as Array<{ id: string; isOffline?: boolean }> | undefined;
+    const filesRev = (await readApp('files__rev')) as number | undefined;
+    appDb.close();
+
+    const offlineDb = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('DriveSemanticOfflineDB', 1);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const blobText = await new Promise<string | null>(resolve => {
+      const req = offlineDb.transaction('offlineBlobs', 'readonly').objectStore('offlineBlobs').get('real-1');
+      req.onsuccess = async () => {
+        if (req.result instanceof Blob) {
+          resolve(await req.result.text());
+        } else {
+          resolve(null);
+        }
+      };
+      req.onerror = () => resolve(null);
+    });
+    offlineDb.close();
+
+    return {
+      fileIds: Array.isArray(files) ? files.map(f => f.id) : [],
+      real1Offline: Array.isArray(files) ? files.find(f => f.id === 'real-1')?.isOffline : undefined,
+      filesRev,
+      blobText,
+    };
+  });
+}
+
+test('pinned Drive file stays visible in Offline Files after reload without sign-out', async ({ page }) => {
+  await page.goto('/');
+  await waitForAppDb(page);
+
+  const seededRev = await seedPinnedDriveFile(page);
+
+  await page.reload();
+  await page.getByRole('button', { name: 'Offline Files', exact: true }).click();
+
+  // Pinned Drive file with real cached bytes MUST stay visible and openable without Google token.
+  await expect(page.getByText('PinnedReal.txt')).toBeVisible({ timeout: 10_000 });
+  await page.getByText('PinnedReal.txt').click();
+  await expect(page.getByRole('button', { name: /Cached \(Unpin\)/ })).toBeVisible({ timeout: 10_000 });
+  await expect(page.locator('iframe[title="preview"]')).toHaveAttribute('src', /^blob:/);
+
+  const after = await readPinnedDriveRecordState(page);
+  expect(after.fileIds).toContain('real-1');
+  expect(after.real1Offline).toBe(true);
+  expect(after.filesRev).toBe(seededRev);
+  expect(after.blobText).toBe('hello');
+});
+
+test('after explicit sign-out, pinned Drive file is hidden from UI but its IndexedDB record is preserved', async ({ page }) => {
+  await page.goto('/');
+  await waitForAppDb(page);
+
+  const seededRev = await seedPinnedDriveFile(page);
+
+  // NOTE: Headless E2E cannot click the live `#account-signout-btn` (rendered only when
+  // connected via real Google OAuth, which is unverified in CI). Seed the persisted
+  // explicit sign-out marker written by handleGoogleSignOut to verify post-sign-out reload.
+  await page.evaluate(() => {
+    localStorage.setItem('drive_explicit_signout_v1', '1');
+  });
+
+  await page.reload();
+  await page.waitForTimeout(800);
+
+  // Must remain hidden from both the main view and Offline Files tab.
+  await expect(page.getByText('PinnedReal.txt')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Offline Files', exact: true }).click();
+  await expect(page.getByText('PinnedReal.txt')).toHaveCount(0);
+
+  // IndexedDB records must remain preserved (not accidentally deleted).
+  const after = await readPinnedDriveRecordState(page);
+  expect(after.fileIds).toContain('real-1');
+  expect(after.real1Offline).toBe(true);
+  expect(after.filesRev).toBe(seededRev);
+  expect(after.blobText).toBe('hello');
+});

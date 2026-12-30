@@ -180,6 +180,8 @@ export function filterItemsForUi<T extends { id: string }>(
   opts: {
     isGoogleSessionActive: boolean;
     hideDemoItems: boolean;
+    allowOfflineDriveItems?: boolean;
+    isOfflinePinned?: (item: T) => boolean;
     demoIds: ReadonlySet<string>;
     isDriveItem: (item: T) => boolean;
   }
@@ -187,7 +189,10 @@ export function filterItemsForUi<T extends { id: string }>(
   if (opts.isGoogleSessionActive) return items;
   const filtered = items.filter(item => {
     if (opts.demoIds.has(item.id)) return !opts.hideDemoItems;
-    return !opts.isDriveItem(item);
+    if (opts.isDriveItem(item)) {
+      return Boolean(opts.allowOfflineDriveItems && opts.isOfflinePinned?.(item));
+    }
+    return true;
   });
   return filtered.length === items.length ? items : filtered;
 }
