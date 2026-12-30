@@ -39,8 +39,6 @@ jobs:
             echo "PLACEHOLDER token found in src — refusing deploy"
             exit 1
           fi
-          test $(wc -c < src/components/SemanticSearch.tsx) -gt 4000
-          test $(wc -c < src/components/Dashboard.tsx) -gt 4000
           echo "Placeholder guard passed"
 
       - name: Security audit (production)

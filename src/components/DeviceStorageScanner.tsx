@@ -4,6 +4,7 @@ import { DeviceStorageFile, StorageSource, DriveFile, FileCategory } from '../ty
 import { MOCK_DEVICE_FILES } from '../lib/deviceStorageMock';
 import { formatBytes } from '../lib/driveApi';
 import { mapMimeTypeToCategory } from '../lib/googleDriveService';
+import { buildStableDeviceFileId } from '../lib/uiGuards';
 
 interface DeviceStorageScannerProps {
   onImportToDrive: (file: DriveFile) => void;
@@ -25,6 +26,11 @@ export const DeviceStorageScanner: React.FC<DeviceStorageScannerProps> = ({
 
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scanTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const deviceFilesCountRef = useRef<number>(deviceFiles.length);
+
+  useEffect(() => {
+    deviceFilesCountRef.current = deviceFiles.length;
+  }, [deviceFiles.length]);
 
   useEffect(() => {
     return () => {
@@ -71,10 +77,11 @@ export const DeviceStorageScanner: React.FC<DeviceStorageScannerProps> = ({
     for (let i = 0; i < fileList.length; i++) {
       const f = fileList[i];
       const cat: FileCategory = mapMimeTypeToCategory(f.type || '', f.name);
+      const filePath = f.webkitRelativePath || `${source}/${f.name}`;
       newFiles.push({
-        id: `scanned-${source}-${Date.now()}-${i}`,
+        id: buildStableDeviceFileId(source, filePath, f.size, f.lastModified),
         name: f.name,
-        path: f.webkitRelativePath || `${source}/${f.name}`,
+        path: filePath,
         source,
         size: f.size,
         mimeType: f.type || 'application/octet-stream',
@@ -86,20 +93,26 @@ export const DeviceStorageScanner: React.FC<DeviceStorageScannerProps> = ({
         rawFileRef: f,
       });
     }
-    setDeviceFiles(prev => [...newFiles, ...prev]);
+    setDeviceFiles(prev => {
+      const existingIds = new Set(prev.map(item => item.id));
+      const uniqueNew = newFiles.filter(item => !existingIds.has(item.id));
+      const next = [...uniqueNew, ...prev];
+      deviceFilesCountRef.current = next.length;
+      return next;
+    });
     showToast(`Indexed ${newFiles.length} files from picker (local metadata only)`);
     e.target.value = '';
   };
 
-  const handleBackupToDrive = (filesToBackup: DeviceStorageFile[]) => {
-    for (const f of filesToBackup) {
+  const handleIndexLocally = (filesToIndex: DeviceStorageFile[]) => {
+    for (const f of filesToIndex) {
       onImportToDrive({
-        id: `drive-imported-${f.id}-${Date.now()}`,
+        id: `drive-imported-${f.id}`,
         name: f.name,
         mimeType: f.mimeType,
         size: f.size,
         modifiedTime: f.lastModified,
-        createdTime: new Date().toISOString(),
+        createdTime: f.lastModified,
         category: f.category,
         isOffline: false,
         isEncrypted: false,
@@ -109,7 +122,7 @@ export const DeviceStorageScanner: React.FC<DeviceStorageScannerProps> = ({
         starred: false,
       });
     }
-    showToast(`Indexed ${filesToBackup.length} items locally (not uploaded to Google Drive — bytes stay on device).`);
+    showToast(`Indexed ${filesToIndex.length} items locally (not uploaded to Google Drive — bytes stay on device).`);
   };
 
   const handleTriggerScan = () => {
@@ -128,7 +141,7 @@ export const DeviceStorageScanner: React.FC<DeviceStorageScannerProps> = ({
           scanTimerRef.current = null;
         }
         setIsScanning(false);
-        showToast(`Scan complete: ${deviceFiles.length} mock/indexed files`);
+        showToast(`Scan complete: ${deviceFilesCountRef.current} mock/indexed files`);
       }
     }, 300);
   };
@@ -178,7 +191,7 @@ export const DeviceStorageScanner: React.FC<DeviceStorageScannerProps> = ({
       {selectedFiles.length > 0 && (
         <div className="flex flex-wrap gap-2 text-xs">
           <span className="font-semibold">{selectedFiles.length} selected</span>
-          <button type="button" className="px-2 py-1 rounded-lg border" onClick={() => handleBackupToDrive(selectedFiles)}>Index locally</button>
+          <button type="button" className="px-2 py-1 rounded-lg border" onClick={() => handleIndexLocally(selectedFiles)}>Index locally</button>
         </div>
       )}
 

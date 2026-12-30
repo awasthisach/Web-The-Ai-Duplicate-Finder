@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { AlertCircle, Cloud, Sparkles, ExternalLink, X, RefreshCw, ShieldAlert } from 'lucide-react';
 import { isAuthExpiredError } from '../lib/firebaseAuth';
+import { canDismissModal, classifyAuthError } from '../lib/uiGuards';
 
 interface AuthErrorModalProps {
   isOpen: boolean;
@@ -21,20 +22,35 @@ export const AuthErrorModal: React.FC<AuthErrorModalProps> = ({
   onRetryWithGsi,
   isLoading = false,
 }) => {
+  const onCloseRef = useRef(onClose);
+  const isLoadingRef = useRef(isLoading);
+  onCloseRef.current = onClose;
+  isLoadingRef.current = isLoading;
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        if (!canDismissModal(isLoadingRef.current)) return;
+        onCloseRef.current();
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isOpen]);
+
   if (!isOpen) return null;
 
-  const lowerMsg = errorMessage.toLowerCase();
   const isTokenExpired = isAuthExpiredError(errorMessage);
-  const isUnauthorizedDomain =
-    lowerMsg.includes('unauthorized-domain') ||
-    lowerMsg.includes('origin') ||
-    lowerMsg.includes('mismatch') ||
-    lowerMsg.includes('not authorized');
+  const { isUnauthorizedDomain, isPopupBlocked, isPopupClosed } = classifyAuthError(errorMessage);
 
-  const isPopupBlocked =
-    lowerMsg.includes('popup') ||
-    lowerMsg.includes('blocked') ||
-    lowerMsg.includes('failed to open');
+  const handleRequestClose = () => {
+    if (!canDismissModal(isLoading)) return;
+    onClose();
+  };
 
   const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
   const currentUrl = typeof window !== 'undefined' ? window.location.href : '';
@@ -43,10 +59,13 @@ export const AuthErrorModal: React.FC<AuthErrorModalProps> = ({
     <div
       id="auth-error-modal-backdrop"
       className="fixed inset-0 z-[99999] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 sm:p-6 animate-in fade-in duration-200"
-      onClick={onClose}
+      onClick={handleRequestClose}
     >
       <div
         id="auth-error-modal-card"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="auth-error-modal-title"
         className="w-full max-w-lg rounded-3xl bg-zinc-900 border border-zinc-700/80 shadow-2xl p-5 sm:p-7 text-zinc-100 space-y-4 sm:space-y-5 max-h-[90vh] overflow-y-auto animate-in zoom-in-95 duration-200"
         onClick={e => e.stopPropagation()}
       >
@@ -57,7 +76,7 @@ export const AuthErrorModal: React.FC<AuthErrorModalProps> = ({
               <ShieldAlert className="w-6 h-6" />
             </div>
             <div>
-              <h3 className="text-base sm:text-lg font-bold text-white tracking-tight">
+              <h3 id="auth-error-modal-title" className="text-base sm:text-lg font-bold text-white tracking-tight">
                 Google Sign-In स्थिति (Status)
               </h3>
               <p className="text-xs text-zinc-400 mt-0.5">
@@ -67,9 +86,10 @@ export const AuthErrorModal: React.FC<AuthErrorModalProps> = ({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            disabled={isLoading}
+            onClick={handleRequestClose}
             aria-label="Close"
-            className="p-2 rounded-xl text-zinc-400 hover:text-white hover:bg-zinc-800 transition cursor-pointer"
+            className="p-2 rounded-xl text-zinc-400 hover:text-white hover:bg-zinc-800 transition cursor-pointer disabled:opacity-50"
           >
             <X className="w-5 h-5" />
           </button>
@@ -117,6 +137,15 @@ export const AuthErrorModal: React.FC<AuthErrorModalProps> = ({
               </p>
               <p className="text-zinc-300">
                 आपके ब्राउज़र या एम्बेडेड प्रीव्यू ने Google Sign-In पॉपअप विंडो को रोक दिया है। इस साइट के लिए पॉपअप की अनुमति (Allow popups) दें, या ऐप को नीचे दिए बटन से नए टैब में खोलकर साइन इन करें।
+              </p>
+            </>
+          ) : isPopupClosed ? (
+            <>
+              <p className="font-semibold text-blue-300">
+                साइन-इन विंडो बंद हो गई (Sign-In Cancelled):
+              </p>
+              <p className="text-zinc-300">
+                साइन-इन पूरा होने से पहले पॉपअप बंद हो गया। जारी रखने के लिए नीचे दोबारा साइन इन करें।
               </p>
             </>
           ) : (
