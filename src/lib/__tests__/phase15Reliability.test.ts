@@ -122,7 +122,7 @@ describe('Phase 15 reliability guards', () => {
     ).rejects.toMatchObject({ busy: true });
   });
 
-  it('uses the Drive ETag as an If-Match guard when the API provides one', async () => {
+  it('omits undocumented If-Match header on Drive v3 PATCH even when response includes ETag', async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(
         new Response(JSON.stringify({ id: 'file-etag', parents: ['source'], modifiedTime: '1' }), {
@@ -147,8 +147,11 @@ describe('Phase 15 reliability guards', () => {
       expectedModifiedTime: '1',
     });
 
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect((fetchMock.mock.calls[0][1] as RequestInit).method).toBe('GET');
     const patchInit = fetchMock.mock.calls[1][1] as RequestInit;
-    expect((patchInit.headers as Record<string, string>)['If-Match']).toBe('"etag-1"');
+    expect(patchInit.method).toBe('PATCH');
+    expect((patchInit.headers as Record<string, string>)['If-Match']).toBeUndefined();
   });
 
   it('passes AbortSignal into Drive byte downloads', async () => {
