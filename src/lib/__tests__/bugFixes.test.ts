@@ -208,16 +208,26 @@ describe('Google Drive real Move, Folders, MD5 & API hardening', () => {
   });
 
   it('creates a real Google Drive folder with mimeType and parents', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(
-      new Response(
-        JSON.stringify({ id: 'new-fld-1', name: 'Duplicates', parents: ['root-1'] }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ files: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
       )
-    );
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ id: 'new-fld-1', name: 'Duplicates', parents: ['root-1'] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      );
     vi.stubGlobal('fetch', fetchMock);
 
     const folder = await createGoogleDriveFolder('tok', 'Duplicates', 'root-1');
-    const [url, init] = fetchMock.mock.calls[0];
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[0][1].method).toBe('GET');
+    const [url, init] = fetchMock.mock.calls[1];
     expect(String(url)).toContain('supportsAllDrives=true');
     expect(init.method).toBe('POST');
     expect(JSON.parse(init.body)).toEqual({

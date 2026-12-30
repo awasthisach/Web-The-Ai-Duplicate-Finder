@@ -4,7 +4,6 @@ const RATE_LIMIT_REASONS = new Set([
   'rateLimitExceeded',
   'userRateLimitExceeded',
   'dailyLimitExceeded',
-  'sharingRateLimitExceeded',
 ]);
 
 export function isRateLimitStatus(status: number): boolean {
@@ -14,7 +13,6 @@ export function isRateLimitStatus(status: number): boolean {
 async function isRetryableRateLimitResponse(response: Response): Promise<boolean> {
   if (response.status === 429) return true;
   if (response.status !== 403) return false;
-  if (response.headers.has('Retry-After')) return true;
 
   try {
     const body = await response.clone().json();

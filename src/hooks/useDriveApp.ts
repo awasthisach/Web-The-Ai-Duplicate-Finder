@@ -10,8 +10,10 @@ import {
   ensureValidToken,
   getAccessToken,
   setCachedAccessToken,
+  refreshAccessTokenSilently,
   isAuthExpiredError,
 } from '../lib/firebaseAuth';
+import { runWithSingleAuthRetry } from '../lib/driveAuthRetry';
 import {
   fetchGoogleDriveData,
   fetchGoogleDriveFolders,
@@ -157,6 +159,42 @@ export function useDriveApp() {
     }, 4500);
   }, []);
 
+  const markAuthExpired = useCallback((err: unknown, fallbackMessage = 'Google Drive session expired (401). Please sign in again.') => {
+    const expiredMsg =
+      (err instanceof Error && err.message) ||
+      (typeof (err as { error?: unknown } | null)?.error === 'string' && (err as { error: string }).error) ||
+      fallbackMessage;
+    setCachedAccessToken(null);
+    setGoogleAccessToken(null);
+    setIsGoogleConnected(false);
+    setSyncStats(prev => ({ ...prev, status: 'Auth expired' }));
+    setAuthErrorMessage(expiredMsg);
+    setAuthErrorModalOpen(true);
+    return expiredMsg;
+  }, []);
+
+  const runDriveWithAuthRetry = useCallback(
+    <T,>(
+      initialToken: string,
+      operation: (token: string) => Promise<T>,
+      shouldContinue?: () => boolean
+    ): Promise<T> =>
+      runWithSingleAuthRetry(initialToken, operation, {
+        isAuthError: isAuthExpiredError,
+        refreshToken: () => refreshAccessTokenSilently(),
+        onTokenRefreshed: nextToken => {
+          if (mountedRef.current) setGoogleAccessToken(nextToken);
+        },
+        onAuthExpired: err => {
+          if (!shouldContinue || shouldContinue()) {
+            markAuthExpired(err);
+          }
+        },
+        shouldContinue,
+      }),
+    [markAuthExpired]
+  );
+
   useEffect(()=>()=>{mountedRef.current=false;syncGenerationRef.current+=1;syncAbortRef.current?.abort();for(const c of offlineAbortControllersRef.current.values())c.abort();offlineAbortControllersRef.current.clear();if(toastTimerRef.current)clearTimeout(toastTimerRef.current)},[]);
 
   // Hydrate persisted state from IndexedDB (with one-time legacy localStorage migration)
@@ -300,24 +338,31 @@ export function useDriveApp() {
         const corpusToFetch = corpus || driveCorpus;
         const sharedId = driveId !== undefined ? driveId : sharedDriveId;
 
-        const [{ files: fetchedFiles, isTruncated }, fetchedFolders, drives] = await Promise.all([
-          fetchGoogleDriveData(token, {
-            fileType: typeToFetch,
-            corpus: corpusToFetch,
-            driveId: sharedId || undefined,
-            maxFiles: SYNC_MAX_FILES,
-            signal: controller.signal,
-          }),
-          fetchGoogleDriveFolders(token, {
-            corpus: corpusToFetch,
-            driveId: sharedId || undefined,
-            signal: controller.signal,
-          }).catch(err => {
-            console.warn('Folder sync warning:', err);
-            return null;
-          }),
-          listSharedDrives(token),
-        ]);
+        const [{ files: fetchedFiles, isTruncated }, fetchedFolders, drives] =
+          await runDriveWithAuthRetry(
+            token,
+            activeToken =>
+              Promise.all([
+                fetchGoogleDriveData(activeToken, {
+                  fileType: typeToFetch,
+                  corpus: corpusToFetch,
+                  driveId: sharedId || undefined,
+                  maxFiles: SYNC_MAX_FILES,
+                  signal: controller.signal,
+                }),
+                fetchGoogleDriveFolders(activeToken, {
+                  corpus: corpusToFetch,
+                  driveId: sharedId || undefined,
+                  signal: controller.signal,
+                }).catch(err => {
+                  if (isAuthExpiredError(err) || err?.name === 'AbortError') throw err;
+                  console.warn('Folder sync warning:', err);
+                  return null;
+                }),
+                listSharedDrives(activeToken, { signal: controller.signal }),
+              ]),
+            isCurrent
+          );
 
         // Purge offline snapshots when their Drive revision changes or disappears.
         if(!isCurrent())return;const { staleOfflineIds } = mergeDriveFiles(filesRef.current, fetchedFiles);
@@ -348,25 +393,20 @@ export function useDriveApp() {
         );
       } catch(err:any){if(!isCurrent())return;console.warn('Sync failed:',err);
         const msg = err?.message || 'Failed to sync Google Drive files';
-        if (isAuthExpiredError(msg) || msg.includes('origin_mismatch')) {
-          if (isAuthExpiredError(msg)) {
-            setCachedAccessToken(null);
-            setGoogleAccessToken(null);
-            setIsGoogleConnected(false);
-            setSyncStats(prev => ({ ...prev, status: 'Auth expired' }));
-          } else {
+        if (isAuthExpiredError(err) || msg.includes('origin_mismatch')) {
+          if (!isAuthExpiredError(err)) {
             setSyncStats(prev => ({ ...prev, status: 'Sync error' }));
+            setAuthErrorMessage(msg);
+            setAuthErrorModalOpen(true);
           }
           showDriveToast(`Sync failed: ${msg}`);
-          setAuthErrorMessage(msg);
-          setAuthErrorModalOpen(true);
         } else {
           setSyncStats(prev => ({ ...prev, status: 'Sync error' }));
           showDriveToast(`Sync failed: ${msg}`);
         }
       } finally {if(isCurrent())setIsGoogleLoading(false);}
     },
-    [driveCorpus, driveFileTypeFilter, googleAccessToken, sharedDriveId, showDriveToast]
+    [driveCorpus, driveFileTypeFilter, googleAccessToken, runDriveWithAuthRetry, sharedDriveId, showDriveToast]
   );
 
   useEffect(() => {
@@ -569,7 +609,9 @@ export function useDriveApp() {
     if (!token) {
       throw new Error('Not connected to Google Drive');
     }
-    const uploaded = await uploadFileToDrive(token, file);
+    const uploaded = await runDriveWithAuthRetry(token, activeToken =>
+      uploadFileToDrive(activeToken, file)
+    );
     setFiles(prev => [uploaded, ...prev]);
     showDriveToast(`"${file.name}" uploaded to Google Drive.`);
   };
@@ -588,12 +630,14 @@ export function useDriveApp() {
 
     if (token) {
       try {
-        const parentId =
-          driveCorpus === 'drive' && sharedDriveId
-            ? sharedDriveId
-            : await getMyDriveRootId(token);
-        const created = await createGoogleDriveFolder(token, trimmed, parentId);
-        setFolders(prev => [...prev, created]);
+        const created = await runDriveWithAuthRetry(token, async activeToken => {
+          const parentId =
+            driveCorpus === 'drive' && sharedDriveId
+              ? sharedDriveId
+              : await getMyDriveRootId(activeToken);
+          return createGoogleDriveFolder(activeToken, trimmed, parentId);
+        });
+        setFolders(prev => (prev.some(f => f.id === created.id) ? prev : [...prev, created]));
         showDriveToast(`Created Google Drive folder "${created.name}".`);
         return created;
       } catch (err: any) {
@@ -648,12 +692,16 @@ export function useDriveApp() {
 
     if (token && driveTargets.length > 0) {
       let resolvedParentId = targetFolderId;
+      let activeToken = token;
       if (!resolvedParentId) {
         try {
           resolvedParentId =
             driveCorpus === 'drive' && sharedDriveId
               ? sharedDriveId
-              : await getMyDriveRootId(token);
+              : await runDriveWithAuthRetry(activeToken, t => {
+                  activeToken = t;
+                  return getMyDriveRootId(t);
+                });
         } catch (err: any) {
           showDriveToast(`Could not resolve root folder ID: ${err?.message || 'Drive API error'}`);
           return [];
@@ -680,8 +728,8 @@ export function useDriveApp() {
       let authExpiredMsg: string | null = null;
 
       const moveEntries=driveTargets.map(file=>({batchId,fileId:file.id,fileName:file.name,newParentId:resolvedParentId!,oldParents:Array.isArray(file.parents)?[...file.parents]:[],expectedModifiedTime:file.modifiedTime,timestamp}));
-      try{const results=await moveDriveFilesWithLog(token,moveEntries);for(let i=0;i<results.length;i++){const file=driveTargets[i],result=results[i];updatedParentsMap.set(file.id,result.parents);setCanUndoMove(true);if(result.logWarning){logWarningCount++;console.warn(`Move log warning for ${file.name}:`,result.logWarning)}}}
-      catch(err:any){console.warn('Drive move batch failed:',err);if(err?.status===401||isAuthExpiredError(err?.message)){const expiredMsg=err?.message||'Google Drive session expired (401). Please sign in again.';authExpiredMsg=expiredMsg;setCachedAccessToken(null);setGoogleAccessToken(null);setIsGoogleConnected(false);setSyncStats(prev=>({...prev,status:'Auth expired'}));setAuthErrorMessage(expiredMsg);setAuthErrorModalOpen(true);failCount=driveTargets.length}else if(err?.busy||err?.walBlocked){failCount=driveTargets.length}else if(err?.pendingRetained){pendingRetainedCount=driveTargets.length;setCanUndoMove(true)}else failCount=driveTargets.length;}
+      try{const results=await runDriveWithAuthRetry(activeToken,t=>moveDriveFilesWithLog(t,moveEntries));for(let i=0;i<results.length;i++){const file=driveTargets[i],result=results[i];updatedParentsMap.set(file.id,result.parents);setCanUndoMove(true);if(result.logWarning){logWarningCount++;console.warn(`Move log warning for ${file.name}:`,result.logWarning)}}}
+      catch(err:any){console.warn('Drive move batch failed:',err);if(isAuthExpiredError(err)){authExpiredMsg=err?.message||'Google Drive session expired (401). Please sign in again.';failCount=driveTargets.length}else if(err?.busy||err?.walBlocked){failCount=driveTargets.length}else if(err?.pendingRetained){pendingRetainedCount=driveTargets.length;setCanUndoMove(true)}else failCount=driveTargets.length;}
 
       const localTargets = targets.filter(f => !f.isGoogleDriveItem);
       const localTargetIds = new Set(localTargets.map(f => f.id));
@@ -867,10 +915,40 @@ export function useDriveApp() {
         return;
       }
 
-      const result = await undoLastMove(token);
+      let result = await undoLastMove(token);
       if (result.busy) {
         showDriveToast('Another tab or action is already running Undo. Please wait and try again.');
         return;
+      }
+
+      const initialRestoreMap = new Map<string, string[]>(Object.entries(result.updatedParents));
+      const initialSkippedLocal = [...result.skippedLocal];
+      const initialUndone = [...result.undone];
+      const initialAlreadyRestored = [...result.alreadyRestored];
+      const initialCleanupFailed = [...result.cleanupFailed];
+
+      const initialAuthFailure = result.failed.find(f => isAuthExpiredError(f));
+      if (initialAuthFailure) {
+        const refreshed = await refreshAccessTokenSilently();
+        if (refreshed && refreshed !== token) {
+          if (mountedRef.current) setGoogleAccessToken(refreshed);
+          const retryResult = await undoLastMove(refreshed);
+          if (retryResult.busy) {
+            showDriveToast('Another tab or action is already running Undo. Please wait and try again.');
+            return;
+          }
+          for (const [fid, parents] of Object.entries(retryResult.updatedParents)) {
+            initialRestoreMap.set(fid, parents);
+          }
+          result = {
+            ...retryResult,
+            undone: [...initialUndone, ...retryResult.undone],
+            alreadyRestored: [...initialAlreadyRestored, ...retryResult.alreadyRestored],
+            cleanupFailed: [...initialCleanupFailed, ...retryResult.cleanupFailed],
+            skippedLocal: [...initialSkippedLocal, ...retryResult.skippedLocal],
+            updatedParents: Object.fromEntries(initialRestoreMap.entries()),
+          };
+        }
       }
 
       const restoreMap = new Map<string, string[]>(Object.entries(result.updatedParents));
@@ -924,14 +1002,9 @@ export function useDriveApp() {
       }
       setStuckUndoEntries(nextStuck);
 
-      const authFailure = result.failed.find(f => isAuthExpiredError(f.error));
+      const authFailure = result.failed.find(f => isAuthExpiredError(f));
       if (authFailure) {
-        setCachedAccessToken(null);
-        setGoogleAccessToken(null);
-        setIsGoogleConnected(false);
-        setSyncStats(prev => ({ ...prev, status: 'Auth expired' }));
-        setAuthErrorMessage(authFailure.error);
-        setAuthErrorModalOpen(true);
+        markAuthExpired(authFailure);
       }
 
       const parts: string[] = [];
@@ -983,7 +1056,9 @@ export function useDriveApp() {
         return;
       }
       try {
-        await toggleStarInDrive(token, id, newStarred);
+        await runDriveWithAuthRetry(token, activeToken =>
+          toggleStarInDrive(activeToken, id, newStarred)
+        );
       } catch (err: any) {
         console.warn('Failed to update star on Drive:', err);
         setFiles(prev =>
@@ -1028,28 +1103,38 @@ export function useDriveApp() {
 
       const pinPromise = (async () => {
         try {
-          const before = await getDriveFileMetadata(token, target.id);
-          if (before.modifiedTime && before.modifiedTime !== target.modifiedTime) {
-            throw new Error('File changed remotely before offline download. Sync and retry.');
-          }
-          const { bytes, contentType } = await downloadDriveFileBytes(
+          const { bytes, contentType, shaHex } = await runDriveWithAuthRetry(
             token,
-            target.id,
-            target.mimeType,
-            controller.signal
-          );
-          if (controller.signal.aborted || authSessionGenRef.current !== capturedSessionGen) {
-            throw new DOMException('Offline pin cancelled', 'AbortError');
-          }
-          const shaHex = await computeSha256Hex(bytes);
-          if (controller.signal.aborted || authSessionGenRef.current !== capturedSessionGen) {
-            throw new DOMException('Offline pin cancelled', 'AbortError');
-          }
-          const after = await getDriveFileMetadata(token, target.id);
-          assertRemoteModifiedTimeUnchanged(
-            before.modifiedTime,
-            after.modifiedTime,
-            'File changed remotely or revision could not be verified after offline download. The snapshot was discarded.'
+            async activeToken => {
+              const before = await getDriveFileMetadata(activeToken, target.id);
+              if (before.modifiedTime && before.modifiedTime !== target.modifiedTime) {
+                throw new Error('File changed remotely before offline download. Sync and retry.');
+              }
+              const dl = await downloadDriveFileBytes(
+                activeToken,
+                target.id,
+                target.mimeType,
+                controller.signal
+              );
+              if (controller.signal.aborted || authSessionGenRef.current !== capturedSessionGen) {
+                throw new DOMException('Offline pin cancelled', 'AbortError');
+              }
+              const computedSha = await computeSha256Hex(dl.bytes);
+              if (controller.signal.aborted || authSessionGenRef.current !== capturedSessionGen) {
+                throw new DOMException('Offline pin cancelled', 'AbortError');
+              }
+              const after = await getDriveFileMetadata(activeToken, target.id);
+              assertRemoteModifiedTimeUnchanged(
+                before.modifiedTime,
+                after.modifiedTime,
+                'File changed remotely or revision could not be verified after offline download. The snapshot was discarded.'
+              );
+              if (controller.signal.aborted || authSessionGenRef.current !== capturedSessionGen) {
+                throw new DOMException('Offline pin cancelled', 'AbortError');
+              }
+              return { ...dl, shaHex: computedSha };
+            },
+            () => !controller.signal.aborted && authSessionGenRef.current === capturedSessionGen
           );
           if (controller.signal.aborted || authSessionGenRef.current !== capturedSessionGen) {
             throw new DOMException('Offline pin cancelled', 'AbortError');
@@ -1136,6 +1221,8 @@ export function useDriveApp() {
       const token = googleAccessToken
         ? await ensureValidToken()
         : null;
+      let activeToken = token;
+      let authRefreshedOnce = false;
 
       const idSet = new Set(fileIds);
       const targets = files.filter(f => idSet.has(f.id));
@@ -1161,27 +1248,39 @@ export function useDriveApp() {
         const isWorkspace = isGoogleWorkspaceNative(file.mimeType);
         const prefix = isWorkspace ? 'export-sha256' : 'sha256';
 
-        try {
-          if (requiresLiveDriveHashVerification(file)) {
-            // Cached Drive bytes are snapshots and may be stale after a remote edit.
-            // Only a fresh download can prove the current remote content hash.
-            if (!token) {
-              failed++;
-              continue;
-            }
-            const before = await getDriveFileMetadata(token, file.id);
-            if (before.modifiedTime && before.modifiedTime !== file.modifiedTime) {
-              failed++;
-              continue;
-            }
-            const { bytes } = await downloadDriveFileBytes(token, file.id, file.mimeType);
-            const hex = await computeSha256Hex(bytes);
-            const after = await getDriveFileMetadata(token, file.id);
+        const verifyLive = async (tok: string) => {
+          const before = await getDriveFileMetadata(tok, file.id);
+          if (before.modifiedTime && before.modifiedTime !== file.modifiedTime) {
+            return null;
+          }
+          const { bytes } = await downloadDriveFileBytes(tok, file.id, file.mimeType);
+          const hex = await computeSha256Hex(bytes);
+          const after = await getDriveFileMetadata(tok, file.id);
+          try {
             assertRemoteModifiedTimeUnchanged(
               before.modifiedTime,
               after.modifiedTime,
               'File changed remotely or revision could not be verified after hash download.'
             );
+          } catch {
+            return null;
+          }
+          return hex;
+        };
+
+        try {
+          if (requiresLiveDriveHashVerification(file)) {
+            // Cached Drive bytes are snapshots and may be stale after a remote edit.
+            // Only a fresh download can prove the current remote content hash.
+            if (!activeToken) {
+              failed++;
+              continue;
+            }
+            const hex = await verifyLive(activeToken);
+            if (!hex) {
+              failed++;
+              continue;
+            }
             hashed.set(file.id, createHashVerificationUpdate(file, `${prefix}:${hex}`));
             if (isWorkspace) exportedCount++;
             continue;
@@ -1196,16 +1295,36 @@ export function useDriveApp() {
             failed++;
           }
         } catch (err: any) {
+          if (requiresLiveDriveHashVerification(file) && isAuthExpiredError(err) && !authRefreshedOnce && activeToken) {
+            authRefreshedOnce = true;
+            const refreshed = await refreshAccessTokenSilently();
+            if (refreshed && refreshed !== activeToken) {
+              activeToken = refreshed;
+              if (mountedRef.current) setGoogleAccessToken(refreshed);
+              try {
+                const retryHex = await verifyLive(refreshed);
+                if (!retryHex) {
+                  failed++;
+                } else {
+                  hashed.set(file.id, createHashVerificationUpdate(file, `${prefix}:${retryHex}`));
+                  if (isWorkspace) exportedCount++;
+                }
+                continue;
+              } catch (retryErr: any) {
+                console.warn(`SHA-256 verify retry failed for ${file.name}:`, retryErr);
+                failed++;
+                if (isAuthExpiredError(retryErr)) {
+                  markAuthExpired(retryErr);
+                  break;
+                }
+                continue;
+              }
+            }
+          }
           console.warn(`SHA-256 verify failed for ${file.name}:`, err);
           failed++;
-          if (isAuthExpiredError(err?.message)) {
-            const expiredMsg = err?.message || 'Google Drive session expired (401). Please sign in again.';
-            setCachedAccessToken(null);
-            setGoogleAccessToken(null);
-            setIsGoogleConnected(false);
-            setSyncStats(prev => ({ ...prev, status: 'Auth expired' }));
-            setAuthErrorMessage(expiredMsg);
-            setAuthErrorModalOpen(true);
+          if (isAuthExpiredError(err)) {
+            markAuthExpired(err);
             break;
           }
         }
