@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { X, Folder, FolderPlus, Check, Loader2 } from 'lucide-react';
 import { DriveFile, FolderItem } from '../types';
+import { canDismissModal } from '../lib/uiGuards';
 
 interface MoveToFolderModalProps {
   isOpen: boolean;
@@ -27,10 +28,13 @@ export const MoveToFolderModal: React.FC<MoveToFolderModalProps> = ({
   const [isCreating, setIsCreating] = useState(false);
   const [createBusy, setCreateBusy] = useState(false);
   const [moveBusy, setMoveBusy] = useState(false);
+  const isBusy = moveBusy || createBusy;
   const dialogRef = useRef<HTMLDivElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const onCloseRef = useRef(onClose);
+  const isBusyRef = useRef(isBusy);
   onCloseRef.current = onClose;
+  isBusyRef.current = isBusy;
 
   useEffect(() => {
     if (!isOpen) return;
@@ -46,6 +50,7 @@ export const MoveToFolderModal: React.FC<MoveToFolderModalProps> = ({
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault();
+        if (!canDismissModal(isBusyRef.current)) return;
         onCloseRef.current();
         return;
       }
@@ -75,6 +80,11 @@ export const MoveToFolderModal: React.FC<MoveToFolderModalProps> = ({
   }, [isOpen]);
 
   if (!isOpen) return null;
+
+  const handleRequestClose = () => {
+    if (!canDismissModal(isBusy)) return;
+    onClose();
+  };
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -106,7 +116,7 @@ export const MoveToFolderModal: React.FC<MoveToFolderModalProps> = ({
   return (
     <div
       className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
-      onClick={onClose}
+      onClick={handleRequestClose}
     >
       <div
         ref={dialogRef}
@@ -121,7 +131,14 @@ export const MoveToFolderModal: React.FC<MoveToFolderModalProps> = ({
             <Folder className="w-5 h-5 text-blue-500" />
             <h3 id="move-to-folder-title" className="font-bold text-sm">Move {selectedFiles.length} file(s)</h3>
           </div>
-          <button ref={closeButtonRef} type="button" onClick={onClose} className="p-1 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800" aria-label="Close">
+          <button
+            ref={closeButtonRef}
+            type="button"
+            disabled={isBusy}
+            onClick={handleRequestClose}
+            className="p-1 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-50"
+            aria-label="Close"
+          >
             <X className="w-4 h-4" />
           </button>
         </div>
@@ -211,9 +228,9 @@ export const MoveToFolderModal: React.FC<MoveToFolderModalProps> = ({
         <div className="flex justify-end gap-2 pt-2 border-t border-zinc-100 dark:border-zinc-800">
           <button
             type="button"
-            onClick={onClose}
-            disabled={moveBusy}
-            className="px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 text-xs font-semibold"
+            onClick={handleRequestClose}
+            disabled={isBusy}
+            className="px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 text-xs font-semibold disabled:opacity-50"
           >
             Cancel
           </button>

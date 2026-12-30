@@ -57,6 +57,7 @@ import {
   commitOfflineBlobIfSessionCurrent,
 } from '../lib/reliabilityGuards';
 import { createRevisionedStatePersister, RevisionedPersister } from '../lib/idbRevisionCoordinator';
+import { dispatchMountedToast } from '../lib/uiGuards';
 
 const LEGACY_LS_FILES = 'drive_app_files_v2';
 const LEGACY_LS_FOLDERS = 'drive_app_folders_v2';
@@ -155,11 +156,7 @@ export function useDriveApp() {
   >(async () => {});
 
   const showDriveToast = useCallback((msg: string) => {
-    setDriveNotification(msg);
-    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = setTimeout(() => {
-      setDriveNotification(prev => (prev === msg ? null : prev));
-    }, 4500);
+    dispatchMountedToast(msg, mountedRef, toastTimerRef, setDriveNotification);
   }, []);
 
   const markAuthExpired = useCallback((err: unknown, fallbackMessage = 'Google Drive session expired (401). Please sign in again.') => {
